@@ -6,19 +6,22 @@ const ServicesSection = () => {
       video: "/videos/umrah.mp4", 
       title: "Umrah Badal", 
       desc: "Performed by verified individuals who have already completed their own Umrah, with step-by-step video proof.", 
-      btn: "View Packages →" 
+      btn: "View Packages →",
+      to: "/services?cat=Umrah%20Badal",
     },
     { 
       video: "/videos/hajj.mp4", 
       title: "Hajj Badal", 
       desc: "Ensure your deceased family members' Hajj is performed with the utmost devotion and strict Islamic guidelines.", 
-      btn: "View Packages →" 
+      btn: "View Packages →",
+      to: "/services?cat=Hajj%20Badal",
     },
     { 
       video: "/videos/sadaqah.mp4", 
       title: "Sadaqah & Donations", 
       desc: "Chair donations in Haram, Roza Kushai, Zamzam water delivery, and Qurbani services on behalf of the deceased.", 
-      btn: "Explore Services →" 
+      btn: "Explore Services →",
+      to: "/services?q=donation",
     }
   ];
 
@@ -50,7 +53,7 @@ const ServicesSection = () => {
             <p className="text-gray-500 text-sm mb-8 flex-1 leading-relaxed">{svc.desc}</p>
             
             <Link 
-              to="/dashboard" 
+              to={svc.to}
               className="mt-auto inline-block bg-gray-50 text-primary font-bold py-3 px-6 rounded-xl hover:bg-accent hover:text-white transition-all duration-300 active:scale-95 focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
             >
               {svc.btn}

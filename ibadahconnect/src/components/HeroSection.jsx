@@ -1,16 +1,6 @@
 import { Link } from 'react-router-dom';
 
-const HeroSection = ({ openAuthModal }) => {
-  const user = JSON.parse(localStorage.getItem('user'));
-  
-  const handleBookClick = () => {
-    if (!user) {
-      openAuthModal();
-    } else {
-      window.location.href = '/dashboard';
-    }
-  };  
-  
+const HeroSection = () => {
   return (
     <div className="relative min-h-screen w-full flex items-center justify-center overflow-hidden bg-white">
       
@@ -37,15 +27,14 @@ const HeroSection = ({ openAuthModal }) => {
         </p>
 
         <div className="flex flex-col sm:flex-row gap-4 justify-center">
-          <button 
-            onClick={handleBookClick}
+          <Link
+            to="/services?cat=Umrah%20Badal"
             className="bg-accent text-white font-bold px-8 py-4 rounded-full hover:bg-accent/90 transition-all duration-300 shadow-xl text-lg"
           >
             Book Umrah Badal
-          </button>
-          {/* YEH BUTTON AB KAAM KAREGA */}
+          </Link>
           <Link 
-            to="/dashboard" 
+            to="/services"
             className="bg-white/10 backdrop-blur-md border-2 border-white text-white font-bold px-8 py-4 rounded-full hover:bg-white/20 transition-all duration-300 text-lg flex items-center justify-center"
           >
             Explore Services

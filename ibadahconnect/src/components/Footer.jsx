@@ -141,7 +141,7 @@ const Footer = () => {
                 </li>
               ))}
             </ul>
-            <Link to="/dashboard" className="inline-flex items-center gap-1.5 mt-4 text-xs font-bold text-[#D4AF37] hover:text-white transition-colors">
+            <Link to="/services" className="inline-flex items-center gap-1.5 mt-4 text-xs font-bold text-[#D4AF37] hover:text-white transition-colors">
               View all services <ArrowIcon />
             </Link>
           </div>

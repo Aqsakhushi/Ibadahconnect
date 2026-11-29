@@ -25,17 +25,17 @@ export const DONATION_SUBCATEGORY = [
   {
     id: 'water-iftar',
     title: 'Water & Iftar',
-    keywords: ['water', 'well', 'iftar', 'zamzam', 'thirst', 'roza', 'fasting', 'drink'],
+    keywords: ['water', 'well', 'iftar', 'zamzam', 'thirst', 'roza', 'fasting', 'drink', 'ajwa', 'dates', 'feed', 'pilgrim'],
   },
   {
     id: 'quran-ibadah',
     title: 'Quran & Ibadah',
-    keywords: ['quran', 'quraan', 'ibadah', 'ibaadah', 'namaz', 'prayer', 'musallah', 'tasbih', 'imam', 'masjid', 'mosque'],
+    keywords: ['quran', 'quraan', 'ibadah', 'ibaadah', 'namaz', 'prayer', 'musallah', 'tasbeeh', 'tasbih', 'imam', 'masjid', 'mosque', 'hijab', 'ihram'],
   },
   {
     id: 'orphans-widows',
     title: 'Orphans, Widows & Families',
-    keywords: ['orphan', 'yateem', 'widow', 'family', 'families', 'sponsor', 'child', 'children', 'girl', 'boy'],
+    keywords: ['orphan', 'yateem', 'widow', 'family', 'families', 'sponsor', 'child', 'children', 'girl', 'boy', 'roza kushai', 'eid gift'],
   },
   {
     id: 'care-comfort',
@@ -45,7 +45,7 @@ export const DONATION_SUBCATEGORY = [
   {
     id: 'sadaqah-special',
     title: 'Sadaqah Jariya & Special',
-    keywords: ['sadaqah', 'sadqa', 'jariya', 'jaria', 'jaariya', 'special', 'eid', 'gift', 'aqiqah', 'aqiqa', 'aqeeqah', 'qurbani', 'tree', 'plant', 'general'],
+    keywords: ['sadaqah', 'sadqa', 'jariya', 'jaria', 'jaariya', 'special', 'eid', 'gift', 'aqiqah', 'aqiqa', 'aqeeqah', 'qurbani', 'tree', 'plant', 'general', 'poor'],
   },
 ];
 
@@ -61,7 +61,32 @@ export function formatPKR(n) {
   return 'PKR ' + num.toLocaleString('en-PK');
 }
 
-const norm = (s) => String(s == null ? '' : s).toLowerCase().trim();
+const norm = (s) => String(s == null ? '' : s)
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase()
+  .replace(/quraan/g, 'quran')
+  .replace(/sadqa/g, 'sadaqah')
+  .replace(/jaariya|jariah?/g, 'jariya')
+  .replace(/yateem/g, 'orphan')
+  .replace(/[^a-z0-9]+/g, ' ')
+  .trim();
+
+const valuesFrom = (value) => {
+  if (Array.isArray(value)) return value.flatMap(valuesFrom);
+  if (value && typeof value === 'object') return Object.values(value).flatMap(valuesFrom);
+  return value == null ? [] : [String(value)];
+};
+
+export function packageSearchText(pkg) {
+  const p = pkg || {};
+  return norm([
+    p.title, p.name, p.desc, p.description, p.shortDescription, p.summary,
+    p.category, p.categoryName, p.type, p.serviceType,
+    p.subCategory, p.subcategory, p.sub_category, p.group,
+    p.keywords, p.tags, p.searchTerms, p.aliases,
+  ].flatMap(valuesFrom).join(' '));
+}
 
 const pkgId = (p) => String((p && (p._id || p.id)) || '');
 
@@ -78,28 +103,43 @@ const imageOf = (p) => (p && (p.image || p.img || p.imageUrl || p.thumbnail)) ||
 
 export function categoryOf(pkg) {
   const p = pkg || {};
-  const cat = norm(p.category || p.categoryName || p.type);
-  const hay = cat || norm(p.title);
-  if (hay.includes('umrah')) return 'umrah';
-  if (hay.includes('hajj')) return 'hajj';
+  const cat = norm([p.category, p.categoryName, p.type, p.serviceType].filter(Boolean).join(' '));
+  if (cat.includes('umrah')) return 'umrah';
+  if (cat.includes('hajj')) return 'hajj';
+  if (cat) return 'donation';
+  const title = norm([p.title, p.name].filter(Boolean).join(' '));
+  if (title.includes('umrah')) return 'umrah';
+  if (title.includes('hajj')) return 'hajj';
   return 'donation';
 }
 
 export function subCategoryOf(pkg) {
   const p = pkg || {};
-  const raw = p.subCategory || p.subcategory || p.sub_category || p.group || '';
-  const dbSub = norm(raw);
-  if (dbSub) {
+  const raw = [p.subCategory, p.subcategory, p.sub_category, p.group, p.category, p.categoryName]
+    .filter(Boolean)
+    .map(norm);
+  for (const dbSub of raw) {
     const hit = DONATION_SUBCATEGORY.find((g) => {
       const t = norm(g.title);
-      return t === dbSub || t.startsWith(dbSub) || dbSub.startsWith(t);
+      return t === dbSub || t.startsWith(dbSub) || dbSub.startsWith(t) ||
+        g.keywords.some((keyword) => dbSub.includes(norm(keyword)));
     });
     if (hit) return hit.title;
   }
-  const title = norm(p.title);
-  for (let i = 0; i < DONATION_SUBCATEGORY.length; i++) {
-    const g = DONATION_SUBCATEGORY[i];
-    if (g.keywords.some((k) => title.includes(k))) return g.title;
+
+  const title = norm([p.title, p.name].filter(Boolean).join(' '));
+  if (title.includes('umrah') && title.includes('poor')) return 'Sadaqah Jariya & Special';
+
+  const titleMatches = DONATION_SUBCATEGORY
+    .flatMap((group) => group.keywords
+      .filter((keyword) => title.includes(norm(keyword)))
+      .map((keyword) => ({ group, keyword: norm(keyword) })))
+    .sort((a, b) => b.keyword.length - a.keyword.length);
+  if (titleMatches.length) return titleMatches[0].group.title;
+
+  const description = packageSearchText(p);
+  for (const group of DONATION_SUBCATEGORY) {
+    if (group.keywords.some((keyword) => description.includes(norm(keyword)))) return group.title;
   }
   return 'Sadaqah Jariya & Special'; // catch-all so every donation lands in a row
 }
@@ -158,17 +198,34 @@ function pickPopular(arr, max) {
 export function searchPackages(list, query) {
   const q = norm(query);
   if (!q) return [];
-  const tokens = q.split(/\s+/).filter(Boolean);
+  const category = [...DONATION_SUBCATEGORY.map((group) => group.title), 'Umrah Badal', 'Hajj Badal']
+    .find((label) => norm(label) === q);
+  if (category) return (list || []).filter((pkg) => matchesServiceCategory(pkg, category));
+
+  const tokens = q.split(/\s+/).filter((token) => token !== 'and');
   return (list || []).filter((p) => {
-    const hay = norm([
-      p && p.title,
-      p && p.description,
-      p && p.shortDescription,
-      p && p.category,
-      p && (p.subCategory || p.subcategory),
-    ].join(' '));
+    const hay = packageSearchText(p);
     return tokens.every((t) => hay.includes(t));
   });
+}
+
+export function matchesServiceCategory(pkg, category) {
+  const selected = norm(category);
+  if (!selected || selected === 'all') return true;
+  if (selected === 'umrah badal' || selected === 'umrah') return categoryOf(pkg) === 'umrah';
+  if (selected === 'hajj badal' || selected === 'hajj') return categoryOf(pkg) === 'hajj';
+  if (selected === 'donations' || selected === 'donation') return categoryOf(pkg) === 'donation';
+
+  const group = DONATION_SUBCATEGORY.find((entry) => norm(entry.title) === selected);
+  if (!group || categoryOf(pkg) !== 'donation') return false;
+  const explicit = norm([
+    pkg && pkg.subCategory, pkg && pkg.subcategory, pkg && pkg.sub_category,
+    pkg && pkg.group, pkg && pkg.category, pkg && pkg.categoryName,
+  ].filter(Boolean).join(' '));
+  if (explicit.includes(norm(group.title))) return true;
+  const title = norm([pkg && pkg.title, pkg && pkg.name].filter(Boolean).join(' '));
+  if (group.keywords.some((keyword) => title.includes(norm(keyword)))) return true;
+  return subCategoryOf(pkg) === group.title;
 }
 
 export function suggestTitles(list, query) {

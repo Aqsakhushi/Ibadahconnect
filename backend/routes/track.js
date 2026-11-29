@@ -66,7 +66,12 @@ function performerAuth(req, res, next) {
 router.get('/:code', async (req, res) => {
   try {
     const raw = String(req.params.code || '').trim();
-    let order = await Order.findOne({ orderCode: raw.toUpperCase() })
+    let order = await Order.findOne({
+      $or: [
+        { orderCode: raw.toUpperCase() },
+        { trackingCode: raw.toUpperCase() },
+      ],
+    })
       .populate('performer', 'firstName lastName profilePic')
       .lean();
     if (!order && mongoose.Types.ObjectId.isValid(raw)) {
@@ -133,7 +138,12 @@ router.post('/:id/location', performerAuth, async (req, res) => {
 router.get('/:code/location', async (req, res) => {
   try {
     const raw = String(req.params.code || '').trim().toUpperCase();
-    let order = await Order.findOne({ orderCode: raw }).select('_id orderCode').lean();
+    let order = await Order.findOne({
+      $or: [
+        { orderCode: raw },
+        { trackingCode: raw },
+      ],
+    }).select('_id orderCode trackingCode').lean();
     if (!order && mongoose.Types.ObjectId.isValid(req.params.code)) {
       order = { _id: req.params.code };
     }

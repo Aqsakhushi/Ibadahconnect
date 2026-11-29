@@ -1,7 +1,8 @@
-import { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { useState, useMemo, useEffect, useRef } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import API from '../api';
 import { getCurrentUser } from '../utils/auth';
+import { useCart } from '../context/CartContext';
 import {
   FaLock, FaKaaba, FaPlus, FaMinus, FaTrash, FaCheckCircle,
   FaShieldAlt, FaUniversity, FaHeadset, FaShoppingBag,
@@ -73,15 +74,6 @@ function buildBillingFromUser(u) {
   };
 }
 
-function readCart() {
-  try {
-    const list = JSON.parse(localStorage.getItem('cart') || '[]');
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
 const fmt = (n) => 'Rs. ' + Number(n || 0).toLocaleString('en-PK');
 
 function serviceMeta(name) {
@@ -92,13 +84,50 @@ function serviceMeta(name) {
 /* ========================= Page ========================= */
 
 export default function CheckoutPage() {
+  const { id } = useParams();
   const [user] = useState(getStoredUser);
-  const [cart, setCart] = useState(readCart);
+  const { cartItems: cart, addToCart, removeFromCart, updateCartQuantity, clearCart } = useCart();
   const [billing, setBilling] = useState(() => buildBillingFromUser(getStoredUser()));
+  const [billingErrors, setBillingErrors] = useState({});
   const [hadiyahId, setHadiyahId] = useState('none');
   const [placing, setPlacing] = useState(false);
   const [orderError, setOrderError] = useState('');
   const [receipt, setReceipt] = useState(null);
+  const requestedPackage = useRef('');
+
+  useEffect(() => {
+    if (!id) {
+      requestedPackage.current = '';
+      return undefined;
+    }
+    if (requestedPackage.current === id) return undefined;
+    if (cart.some((item) => String(item.id || item._id) === String(id))) {
+      requestedPackage.current = id;
+      return undefined;
+    }
+
+    requestedPackage.current = id;
+    let active = true;
+    const request = /^[a-f\d]{24}$/i.test(id)
+      ? API.get(`/packages/${encodeURIComponent(id)}`)
+      : id === 'hajj-badal'
+        ? API.get('/packages/all', { params: { category: 'Hajj Badal' } })
+        : Promise.reject(new Error('Invalid service link'));
+
+    request
+      .then(({ data }) => {
+        const pkg = Array.isArray(data) ? data[0] : data?.package || data;
+        if (!pkg?._id && !pkg?.id) throw new Error('Service not found');
+        if (active) addToCart(pkg, 1);
+      })
+      .catch(() => {
+        if (active) {
+          setOrderError('The selected service could not be loaded. Please return to All Services and choose it again.');
+        }
+      });
+
+    return () => { active = false; };
+  }, [id, cart, addToCart]);
 
   const subtotal = useMemo(
     () => cart.reduce((sum, i) => sum + Number(i.price || 0) * Math.max(1, Number(i.qty || 1)), 0),
@@ -107,41 +136,44 @@ export default function CheckoutPage() {
   const hadiyah = HADIYAH_OPTIONS.find((h) => h.id === hadiyahId) || HADIYAH_OPTIONS[0];
   const total = subtotal + hadiyah.amount;
 
-  const writeCart = (list) => {
-    setCart(list);
-    localStorage.setItem('cart', JSON.stringify(list));
-    window.dispatchEvent(new Event('cartChanged'));
-  };
-
   const updateQty = (id, delta) => {
-    writeCart(
-      cart.map((i) => (i.id === id ? { ...i, qty: Math.max(1, Number(i.qty || 1) + delta) } : i))
-    );
+    const item = cart.find((entry) => String(entry.id || entry._id) === String(id));
+    if (item) updateCartQuantity(id, Math.max(1, Number(item.qty || 1) + delta));
   };
 
-  const removeItem = (id) => writeCart(cart.filter((i) => i.id !== id));
+  const removeItem = (id) => removeFromCart(id);
 
   const onBillingChange = (e) => {
     const { name, value } = e.target;
     setBilling((b) => ({ ...b, [name]: value }));
+    setBillingErrors((current) => ({ ...current, [name]: '' }));
   };
 
-  // Backend contract: fullName + phone + address required (orders.js)
   const validate = () => {
-    if (!billing.fullName.trim()) return 'Please enter your full name.';
-    if (!billing.email.trim()) return 'Please enter your email address.';
-    if (!/^\S+@\S+\.\S+$/.test(billing.email.trim())) return 'Please enter a valid email address.';
-    if (!billing.phone.trim()) return 'Please enter your phone number.';
-    if (!billing.address.trim()) return 'Please enter your address.';
-    return '';
+    const errors = {};
+    const digits = billing.phone.replace(/\D/g, '');
+    if (billing.fullName.trim().length < 2 || billing.fullName.trim().length > 100) {
+      errors.fullName = 'Enter your name (2–100 characters).';
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(billing.email.trim())) {
+      errors.email = 'Enter a valid email address.';
+    }
+    if (digits.length < 10 || digits.length > 15) {
+      errors.phone = 'Enter a valid phone number with 10–15 digits.';
+    }
+    if (billing.address.trim().length < 5 || billing.address.trim().length > 300) {
+      errors.address = 'Enter an address between 5 and 300 characters.';
+    }
+    return errors;
   };
 
   const placeOrder = async (e) => {
     e.preventDefault();
     setOrderError('');
     const invalid = validate();
-    if (invalid) {
-      setOrderError(invalid);
+    setBillingErrors(invalid);
+    if (Object.keys(invalid).length) {
+      setOrderError('Please correct the highlighted billing details.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -197,9 +229,7 @@ export default function CheckoutPage() {
     }
 
     // Order placed — cart clear karo, receipt dikhao
-    localStorage.removeItem('cart');
-    window.dispatchEvent(new Event('cartChanged'));
-    setCart([]);
+    clearCart();
     setReceipt(snapshot);
     setPlacing(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -513,9 +543,14 @@ export default function CheckoutPage() {
                   name="fullName"
                   value={billing.fullName}
                   onChange={onBillingChange}
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  aria-invalid={Boolean(billingErrors.fullName)}
                   placeholder="e.g. Ahmed Ali"
                   className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
                 />
+                {billingErrors.fullName && <p className="mt-1 text-sm text-red-700">{billingErrors.fullName}</p>}
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1">Email Address *</label>
@@ -524,9 +559,13 @@ export default function CheckoutPage() {
                   type="email"
                   value={billing.email}
                   onChange={onBillingChange}
+                  required
+                  maxLength={254}
+                  aria-invalid={Boolean(billingErrors.email)}
                   placeholder="you@example.com"
                   className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
                 />
+                {billingErrors.email && <p className="mt-1 text-sm text-red-700">{billingErrors.email}</p>}
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1">Phone Number *</label>
@@ -534,9 +573,13 @@ export default function CheckoutPage() {
                   name="phone"
                   value={billing.phone}
                   onChange={onBillingChange}
+                  required
+                  maxLength={20}
+                  aria-invalid={Boolean(billingErrors.phone)}
                   placeholder="+92 3XX XXXXXXX"
                   className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
                 />
+                {billingErrors.phone && <p className="mt-1 text-sm text-red-700">{billingErrors.phone}</p>}
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1">Country</label>
@@ -544,6 +587,7 @@ export default function CheckoutPage() {
                   name="country"
                   value={billing.country}
                   onChange={onBillingChange}
+                  maxLength={100}
                   className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
                 />
               </div>
@@ -553,6 +597,7 @@ export default function CheckoutPage() {
                   name="city"
                   value={billing.city}
                   onChange={onBillingChange}
+                  maxLength={100}
                   className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
                 />
               </div>
@@ -562,9 +607,14 @@ export default function CheckoutPage() {
                   name="address"
                   value={billing.address}
                   onChange={onBillingChange}
+                  required
+                  minLength={5}
+                  maxLength={300}
+                  aria-invalid={Boolean(billingErrors.address)}
                   placeholder="House #, Street, Area"
                   className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
                 />
+                {billingErrors.address && <p className="mt-1 text-sm text-red-700">{billingErrors.address}</p>}
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-sm font-semibold text-gray-700 mb-1">Order Notes (optional)</label>
@@ -573,6 +623,7 @@ export default function CheckoutPage() {
                   rows={3}
                   value={billing.notes}
                   onChange={onBillingChange}
+                  maxLength={1000}
                   placeholder="Special du'as, name of the person for whom the Ibadah is performed, etc."
                   className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
                 />

@@ -41,9 +41,25 @@ export default function CnicVerifyPage() {
     if (token) loadStatus();
   }, [loadStatus, token]);
 
+  useEffect(() => () => {
+    if (frontPreview) URL.revokeObjectURL(frontPreview);
+    if (backPreview) URL.revokeObjectURL(backPreview);
+  }, [frontPreview, backPreview]);
+
   const pickImage = (e, setFile, setPreview) => {
     const f = e.target.files && e.target.files[0];
     if (!f) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type)) {
+      setErr('Choose a JPG, PNG, or WebP image.');
+      e.target.value = '';
+      return;
+    }
+    if (f.size > 5 * 1024 * 1024) {
+      setErr('Each CNIC image must be 5 MB or smaller.');
+      e.target.value = '';
+      return;
+    }
+    setErr('');
     setFile(f);
     setPreview(URL.createObjectURL(f));
   };
@@ -51,6 +67,10 @@ export default function CnicVerifyPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setMsg(''); setErr('');
+    if (!/^\d{5}-\d{7}-\d$/.test(cnicNumber.trim())) {
+      setErr('CNIC format must be 12345-1234567-1.');
+      return;
+    }
     if (!frontFile || !backFile) {
       setErr('Please upload both CNIC front and back images.');
       return;
@@ -68,8 +88,9 @@ export default function CnicVerifyPage() {
       await loadStatus();
     } catch (error) {
       setErr(error.response?.data?.message || 'Upload failed. Is the backend running?');
+    } finally {
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   const dark = 'min-h-screen bg-gradient-to-b from-[#04241b] via-[#0a3226] to-[#04241b] flex items-center justify-center p-4';
@@ -175,6 +196,10 @@ export default function CnicVerifyPage() {
                 value={cnicNumber}
                 onChange={(e) => setCnicNumber(e.target.value)}
                 placeholder="35202-1234567-8"
+                required
+                maxLength={15}
+                pattern="\d{5}-\d{7}-\d"
+                aria-invalid={Boolean(err && !/^\d{5}-\d{7}-\d$/.test(cnicNumber.trim()))}
                 className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#1B5E20] focus:border-transparent"
               />
             </div>
@@ -183,7 +208,7 @@ export default function CnicVerifyPage() {
             <div>
               <label className="block text-sm font-semibold text-gray-700 mb-1">CNIC Front Image</label>
               <label className="block cursor-pointer border-2 border-dashed border-gray-300 rounded-xl p-4 text-center hover:border-[#1B5E20] transition">
-                <input type="file" accept="image/*" className="hidden" onChange={(e) => pickImage(e, setFrontFile, setFrontPreview)} />
+                <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => pickImage(e, setFrontFile, setFrontPreview)} />
                 {frontPreview ? (
                   <img src={frontPreview} alt="CNIC front preview" className="max-h-40 mx-auto rounded-lg" />
                 ) : (
@@ -196,7 +221,7 @@ export default function CnicVerifyPage() {
             <div>
               <label className="block text-sm font-semibold text-gray-700 mb-1">CNIC Back Image</label>
               <label className="block cursor-pointer border-2 border-dashed border-gray-300 rounded-xl p-4 text-center hover:border-[#1B5E20] transition">
-                <input type="file" accept="image/*" className="hidden" onChange={(e) => pickImage(e, setBackFile, setBackPreview)} />
+                <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => pickImage(e, setBackFile, setBackPreview)} />
                 {backPreview ? (
                   <img src={backPreview} alt="CNIC back preview" className="max-h-40 mx-auto rounded-lg" />
                 ) : (

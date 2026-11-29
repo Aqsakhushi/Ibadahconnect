@@ -34,6 +34,7 @@ const crypto = require('crypto');
 
 const User = require('./models/User');
 const Order = require('./models/Order');
+const requireVerifiedPerformer = require('./middleware/requireVerifiedPerformer');
 let Package = null;
 try { Package = require('./models/Package'); } catch (e) { console.log('[BOOT] models/Package.js not found — packages inline fallback'); }
 
@@ -89,6 +90,9 @@ async function auth(req, res, next) {
       const dec = jwt.verify(token, JWT_SECRET);
       try {
         const u = await withTimeout(User.findById(dec.id || dec._id || dec.userId).select('-password'), 2500, null);
+        if (u && u.isActive === false) {
+          return res.status(403).json({ message: 'This account has been deactivated. Contact support for assistance.' });
+        }
         req.user = u || dec;
       } catch (e2) { req.user = dec; }
       return next();
@@ -169,11 +173,14 @@ async function activeOrderCount(performerId) {
 // sab se kam loaded free performer (verified preferred)
 async function pickPerformer() {
   let list = [];
-  try { list = await User.find({ role: 'Performer', isVerified: true }).limit(50); } catch (e) {}
-  if (!list.length) {
-    try { list = await User.find({ role: 'Performer' }).limit(50); } catch (e) {}
-    if (list.length) console.log('[AUTO-ASSIGN] NOTE: koi verified performer nahi mila — unverified performers ko temporarily consider kiya ja raha hai');
-  }
+  try {
+    list = await User.find({
+      role: 'Performer',
+      isVerified: true,
+      cnicStatus: 'Verified',
+      availability: { $ne: false },
+    }).limit(50);
+  } catch (e) {}
   if (!list.length) { console.log('[AUTO-ASSIGN] Koi performer registered nahi — order queue mein rahega'); return null; }
 
   let best = null;
@@ -256,11 +263,16 @@ function tryMount(file) {
   return express.Router();
 }
 app.use('/api/auth', tryMount('auth.js'));
+app.use('/api/auth', tryMount('usersAll.js'));
+app.use('/api/admin', tryMount('admin.js'));
 app.use('/api/orders/performer', tryMount('performerOrders.js'));
 app.use('/api/track', tryMount('track.js'));
 app.use('/api/orders', tryMount('orders.js'));
+app.use('/api/chat', tryMount('chat.js'));
+app.use('/api/ai', tryMount('ai.js'));
 app.use('/api/packages', tryMount('packages.js'));
 app.use('/api/payment', tryMount('payment.js'));
+app.use('/api/payments-admin', tryMount('payment-admin.js'));
 app.use('/api/rules', tryMount('rules.js'));
 app.use('/api/proof', tryMount('proof.js'));
 app.use('/api/proof', tryMount('ocr.js'));
@@ -269,7 +281,19 @@ app.use('/api/upload', tryMount('upload.js'));
 // uploaded files serve (profile pics + proof photos)
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-app.use('/uploads', express.static(UPLOAD_DIR));
+const publicUploads = express.static(UPLOAD_DIR);
+app.use('/uploads', (req, res, next) => {
+  let relativePath;
+  try {
+    relativePath = decodeURIComponent(req.path).replace(/\\/g, '/');
+  } catch {
+    return res.status(400).json({ message: 'Invalid upload path.' });
+  }
+  if (relativePath.split('/').filter(Boolean)[0]?.toLowerCase() === 'cnic') {
+    return res.status(404).json({ message: 'File not found.' });
+  }
+  return publicUploads(req, res, next);
+});
 
 /* ------------------------------------------------------------
    CHECKOUT  (order create + SIRF verification email)
@@ -455,36 +479,90 @@ app.get('/api/verify/:token', verifyHandler);
 /* ------------------------------------------------------------
    LIVE GPS  (performer push + sponsor poll — in-memory, Order.js safe)
 ------------------------------------------------------------ */
-function pushLiveHandler(req, res) {
+async function pushLiveHandler(req, res) {
   try {
+    const userId = String((req.user && (req.user._id || req.user.id)) || '');
+    if (!userId) {
+      return res.status(403).json({ ok: false, message: 'Only the assigned performer can share live location.' });
+    }
+    const orderId = String(req.params.orderId || '');
+    if (!mongoose.isValidObjectId(orderId)) {
+      return res.status(400).json({ ok: false, message: 'Invalid order id.' });
+    }
+    const order = await Order.findById(orderId).select('performer performerId status performerName');
+    if (!order) return res.status(404).json({ ok: false, message: 'Order not found.' });
+    const assignedPerformer = String(order.performer || order.performerId || '');
+    if (assignedPerformer !== userId) {
+      return res.status(403).json({ ok: false, message: 'You are not assigned to this order.' });
+    }
+    if (/complete|cancel/i.test(String(order.status || ''))) {
+      liveLocations.delete(orderId);
+      return res.status(409).json({ ok: false, message: 'Live sharing has ended for this order.' });
+    }
+
     const b = req.body || {};
     const lat = Number(b.lat); const lng = Number(b.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
       return res.status(400).json({ ok: false, message: 'lat/lng required' });
     }
-    liveLocations.set(String(req.params.orderId), {
+    const now = new Date().toISOString();
+    const previous = liveLocations.get(orderId);
+    const previousIsFresh = previous && (Date.now() - new Date(previous.updatedAt).getTime()) < LIVE_TTL_MS;
+    const location = {
       lat, lng,
       accuracy: Number(b.accuracy) || 0,
-      performerName: String(b.performerName || b.name || ''),
-      updatedAt: new Date().toISOString()
-    });
+      performerName: String(order.performerName || b.performerName || b.name || ''),
+      startedAt: previousIsFresh && previous.startedAt ? previous.startedAt : now,
+      updatedAt: now
+    };
+    await Order.updateOne({ _id: orderId }, { $set: { currentLocation: location } });
+    liveLocations.set(orderId, location);
     res.json({ ok: true, live: true });
   } catch (e) { res.status(500).json({ ok: false, message: e.message }); }
 }
-app.post('/api/live/:orderId', pushLiveHandler);
-app.post('/api/live-location/:orderId', pushLiveHandler);
+app.post('/api/live/:orderId', requireVerifiedPerformer, pushLiveHandler);
+app.post('/api/live-location/:orderId', requireVerifiedPerformer, pushLiveHandler);
 
 async function getLiveHandler(req, res) {
   try {
     const key = String(req.params.orderId || '');
-    const e = liveLocations.get(key);
-    if (e && (Date.now() - new Date(e.updatedAt).getTime()) < LIVE_TTL_MS) {
-      return res.json({ ok: true, live: true, lat: e.lat, lng: e.lng, accuracy: e.accuracy, performerName: e.performerName, updatedAt: e.updatedAt, location: e, data: e });
-    }
-    // fallback: latest proof GPS (gold pin data)
     let ord = null;
-    if (mongoose.isValidObjectId(key)) { try { ord = await Order.findById(key); } catch (er) {} }
-    if (!ord) { try { ord = await Order.findOne({ orderCode: key }); } catch (er) {} }
+    if (mongoose.isValidObjectId(key)) ord = await Order.findById(key);
+    if (!ord) ord = await Order.findOne({ orderCode: key });
+    if (!ord) ord = await Order.findOne({ trackingCode: key });
+    if (!ord) return res.json({ ok: true, live: false });
+
+    const orderId = String(ord._id);
+    const sharingAllowed = !/complete|cancel/i.test(String(ord.status || ''));
+    const e = sharingAllowed ? liveLocations.get(orderId) : null;
+    if (e && (Date.now() - new Date(e.updatedAt).getTime()) < LIVE_TTL_MS) {
+      return res.json({ ok: true, live: true, lat: e.lat, lng: e.lng, accuracy: e.accuracy, performerName: e.performerName, startedAt: e.startedAt || e.updatedAt, updatedAt: e.updatedAt, location: e, data: e });
+    }
+
+    const savedLocation = sharingAllowed ? ord.currentLocation : null;
+    const savedCoords = parseCoords(savedLocation);
+    if (savedCoords) {
+      const updatedAt = savedLocation.updatedAt || savedLocation.at || savedLocation.capturedAt || '';
+      const age = updatedAt ? Date.now() - new Date(updatedAt).getTime() : Infinity;
+      const isFresh = Number.isFinite(age) && age >= 0 && age < LIVE_TTL_MS;
+      const location = {
+        ...savedCoords,
+        accuracy: Number(savedLocation.accuracy) || 0,
+        performerName: String(savedLocation.performerName || ord.performerName || ''),
+        startedAt: savedLocation.startedAt || updatedAt,
+        updatedAt,
+      };
+      return res.json({
+        ok: true,
+        live: isFresh,
+        source: isFresh ? 'live' : 'last-seen',
+        ...location,
+        location,
+        data: location,
+      });
+    }
+
+    // fallback: latest proof GPS (gold pin data)
     const oc = ord && ord.proofLocation ? parseCoords(ord.proofLocation) : null;
     const mc = oc || lastMilestoneCoords(ord);
     if (mc) {
@@ -537,6 +615,9 @@ async function proofHandler(req, res) {
   try {
     const order = await Order.findById(req.params.orderId);
     if (!order) return res.status(404).json({ ok: false, message: 'Order not found' });
+    if (String(order.performer || order.performerId || '') !== String(req.user._id)) {
+      return res.status(403).json({ ok: false, message: 'Only the assigned performer can submit proof.' });
+    }
     const b = req.body || {};
     if (b.proofUrl !== undefined && hasP(Order, 'proofUrl')) order.proofUrl = b.proofUrl;
     if (b.proofNote !== undefined && hasP(Order, 'proofNote')) order.proofNote = String(b.proofNote || '').slice(0, 500);
@@ -562,11 +643,16 @@ async function proofHandler(req, res) {
     // live GPS payload ke sath bhi aa sakti hai
     const c2 = parseCoords(b.liveLocation || b.proofLocation);
     if (c2) {
+      const orderId = String(order._id);
+      const now = new Date().toISOString();
+      const previous = liveLocations.get(orderId);
+      const previousIsFresh = previous && (Date.now() - new Date(previous.updatedAt).getTime()) < LIVE_TTL_MS;
       liveLocations.set(String(order._id), {
         lat: c2.lat, lng: c2.lng,
         accuracy: Number(b.accuracy) || 0,
         performerName: String(b.performerName || ''),
-        updatedAt: new Date().toISOString()
+        startedAt: previousIsFresh && previous.startedAt ? previous.startedAt : now,
+        updatedAt: now
       });
     }
 
@@ -582,14 +668,17 @@ async function proofHandler(req, res) {
   }
 }
 ['/api/orders/:orderId/proof', '/api/orders/:orderId/submit-proof', '/api/orders/:orderId/step-proof'].forEach((p) => {
-  app.post(p, proofHandler);
-  app.put(p, proofHandler);
+  app.post(p, requireVerifiedPerformer, proofHandler);
+  app.put(p, requireVerifiedPerformer, proofHandler);
 });
 
 async function statusHandler(req, res) {
   try {
     const order = await Order.findById(req.params.orderId);
     if (!order) return res.status(404).json({ ok: false, message: 'Order not found' });
+    if (String(order.performer || order.performerId || '') !== String(req.user._id)) {
+      return res.status(403).json({ ok: false, message: 'Only the assigned performer can update this order.' });
+    }
     const s = String((req.body || {}).status || '');
     if (!['Pending', 'Assigned', 'In Progress', 'Completed'].includes(s)) {
       return res.status(400).json({ ok: false, message: 'Invalid status' });
@@ -601,8 +690,8 @@ async function statusHandler(req, res) {
     res.json({ ok: true, order });
   } catch (e) { res.status(500).json({ ok: false, message: e.message }); }
 }
-app.put('/api/orders/:orderId/status', statusHandler);
-app.post('/api/orders/:orderId/status', statusHandler);
+app.put('/api/orders/:orderId/status', requireVerifiedPerformer, statusHandler);
+app.post('/api/orders/:orderId/status', requireVerifiedPerformer, statusHandler);
 
 /* ------------------------------------------------------------
    TRACKING  (orderCode ya _id — sponsor track page ke liye)
@@ -612,6 +701,7 @@ async function findOrderByQuery(q) {
   if (!s) return null;
   if (mongoose.isValidObjectId(s)) { try { const o = await Order.findById(s); if (o) return o; } catch (e) {} }
   try { const o = await Order.findOne({ orderCode: s }); if (o) return o; } catch (e) {}
+  try { const o = await Order.findOne({ trackingCode: s }); if (o) return o; } catch (e) {}
   const rx = new RegExp('^' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
   try { const o = await Order.findOne({ orderCode: rx }); if (o) return o; } catch (e) {}
   return null;
@@ -671,6 +761,9 @@ app.get('/api/track/mine/:userId', async (req, res) => {
 // performer orders fallback (agar routes/performerOrders.js na ho)
 async function perfOrdersHandler(req, res) {
   try {
+    if (String(req.user._id) !== req.params.userId) {
+      return res.status(403).json({ message: 'You can only view your own performer orders.' });
+    }
     const orders = await Order.find({ performer: req.params.userId }).sort({ createdAt: -1 }).limit(100);
     res.json(orders.map((o) => {
       const x = o.toObject ? o.toObject() : o;
@@ -679,8 +772,8 @@ async function perfOrdersHandler(req, res) {
     }));
   } catch (e) { res.status(500).json({ message: 'Error fetching performer orders' }); }
 }
-app.get('/api/orders/performer/mine/:userId', perfOrdersHandler);
-app.get('/api/orders/performer/:userId', perfOrdersHandler);
+app.get('/api/orders/performer/mine/:userId', requireVerifiedPerformer, perfOrdersHandler);
+app.get('/api/orders/performer/:userId', requireVerifiedPerformer, perfOrdersHandler);
 
 // LAST resort: single order by code/id
 app.get('/api/orders/:q', trackHandler);

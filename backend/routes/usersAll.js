@@ -37,22 +37,73 @@
 // ============================================================
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const User = require('../models/User');
+const Order = require('../models/Order');
+const requireAdmin = require('../middleware/requireAdmin');
 
-console.log('[usersAll] routes ready -> GET /api/auth/all-users');
-
-// ---------- THE ROUTE THE ADMIN DASHBOARD CALLS ----------
-// Aliases: '/users' and '/users-all' answer too, so any dashboard
-// version finds its endpoint under /api/auth.
 const listUsers = async (req, res) => {
   try {
-    const users = await User.find().sort({ createdAt: -1 }).select('-password').lean();
+    const projection = '_id firstName lastName email phone country city role isActive isVerified isEmailVerified createdAt updatedAt';
+    const users = await User.find()
+      .sort({ createdAt: -1 })
+      .select(projection)
+      .lean();
     res.status(200).json(users);
   } catch (error) {
+    console.error('[ADMIN USERS ERROR]', error.message);
     res.status(500).json({ message: 'Error fetching users' });
   }
 };
 
-router.get(['/all-users', '/users', '/users-all'], listUsers);
+router.get(['/all-users', '/users', '/users-all'], requireAdmin, listUsers);
+
+router.get('/users/:id', requireAdmin, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ message: 'User not found.' });
+  }
+  try {
+    const user = await User.findById(req.params.id)
+      .select('_id firstName lastName email phone country city role isActive isVerified isEmailVerified performerStatus createdAt updatedAt')
+      .lean();
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    const orders = await Order.find({
+      $or: [{ sponsor: user._id }, { sponsorId: user._id }],
+    })
+      .select('_id orderCode trackingCode packageTitle packageName serviceType price totalPrice status paymentStatus createdAt')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.json({ user: { ...user, isActive: user.isActive !== false }, orders });
+  } catch (error) {
+    console.error('[ADMIN USER DETAIL ERROR]', error.message);
+    return res.status(500).json({ message: 'Could not load user details.' });
+  }
+});
+
+router.patch('/users/:id/status', requireAdmin, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ message: 'User not found.' });
+  }
+  if (typeof req.body?.isActive !== 'boolean') {
+    return res.status(400).json({ message: 'isActive must be a boolean.' });
+  }
+  if (String(req.params.id) === String(req.user._id) && !req.body.isActive) {
+    return res.status(400).json({ message: 'You cannot deactivate your own administrator account.' });
+  }
+  try {
+    const user = await User.findByIdAndUpdate(
+      req.params.id,
+      { $set: { isActive: req.body.isActive } },
+      { new: true, runValidators: true }
+    ).select('_id firstName lastName email phone country city role isActive isVerified isEmailVerified createdAt updatedAt');
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+    return res.json({ user, message: user.isActive ? 'Account activated.' : 'Account deactivated.' });
+  } catch (error) {
+    console.error('[ADMIN USER STATUS ERROR]', error.message);
+    return res.status(500).json({ message: 'Could not update account status.' });
+  }
+});
 
 module.exports = router;

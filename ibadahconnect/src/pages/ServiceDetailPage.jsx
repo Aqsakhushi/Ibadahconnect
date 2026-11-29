@@ -1,64 +1,150 @@
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import { FaStar } from 'react-icons/fa';
+import toast from 'react-hot-toast';
 import API from '../api';
+import { useCart } from '../context/CartContext';
+import { categoryOf } from '../components/netflix/rowsConfig';
 
-const ServiceDetailPage = ({ openAuthModal }) => {
+const LEGACY_SERVICES = {
+  'hajj-badal': {
+    name: 'Hajj Badal',
+    category: 'Hajj Badal',
+    price: 300000,
+    img: '/images/hajj.jpg',
+    btn: 'Explore Hajj Badal packages',
+    isCart: false,
+    desc: 'Fulfill the ultimate pillar of Islam on behalf of your deceased loved ones.',
+    faqs: [{ q: 'What is Hajj Badal?', a: 'Performing Hajj on behalf of someone who is unable to do so.' }],
+  },
+  wheelchair: {
+    name: 'Wheelchair Donation',
+    category: 'Care & Comfort',
+    price: 25000,
+    img: '/images/wheelchair.jpg',
+    btn: 'Add to Cart',
+    isCart: true,
+    desc: 'Donate a wheelchair to Masjid al-Haram.',
+    faqs: [{ q: 'How does it work?', a: 'We purchase a wheelchair on your behalf.' }],
+  },
+  'roza-kushai': {
+    name: 'Roza Kushai (Iftar)',
+    category: 'Water & Iftar',
+    price: 5000,
+    img: '/images/roza.jpg',
+    btn: 'Add to Cart',
+    isCart: true,
+    desc: 'Arrange Iftar for a fasting person.',
+    faqs: [{ q: 'What is included?', a: 'Dates, water, and a basic meal.' }],
+  },
+  tasbeeh: {
+    name: 'Tasbeeh Distribution',
+    category: 'Quran & Ibadah',
+    price: 400,
+    img: '/images/tasbeeh.jpg',
+    btn: 'Add to Cart',
+    isCart: true,
+    desc: 'Distribute prayer beads to worshippers in Haram.',
+    faqs: [{ q: 'How many?', a: '10 pieces of high-quality prayer beads.' }],
+  },
+  zamzam: {
+    name: 'Ab-e-Zamzam Delivery',
+    category: 'Water & Iftar',
+    price: 8000,
+    img: '/images/zamzam.jpg',
+    btn: 'Add to Cart',
+    isCart: true,
+    desc: 'Arrange pure Zamzam water to be distributed.',
+    faqs: [{ q: 'Quantity?', a: '5 Liters of pure Zamzam water.' }],
+  },
+  'iftar-makkah': {
+    name: 'Iftar in Makkah',
+    category: 'Water & Iftar',
+    price: 40000,
+    img: '/images/orphans.jpg',
+    btn: 'Add to Cart',
+    isCart: true,
+    desc: 'Sponsor Iftar dinner for fasting people in Makkah.',
+    faqs: [{ q: 'What is included?', a: 'A complete Iftar meal for fasting individuals.' }],
+  },
+};
+
+const ServiceDetailPage = () => {
   const { id } = useParams();
   const navigate = useNavigate();
-  const user = JSON.parse(localStorage.getItem('user'));
+  const { addToCart } = useCart();
   const [qty, setQty] = useState(1);
   const [service, setService] = useState(null);
-
-  // Donations ka static data
-  const servicesData = useMemo(() => ({
-    'hajj-badal': { name: "Hajj Badal", price: 300000, img: "/images/hajj.jpg", btn: "Book Hajj Badal", isCart: false, desc: "Fulfill the ultimate pillar of Islam on behalf of your deceased loved ones.", faqs: [{ q: "What is Hajj Badal?", a: "Performing Hajj on behalf of someone who is unable to do so." }] },
-    'wheelchair': { name: "Wheelchair Donation", price: 25000, img: "/images/wheelchair.jpg", btn: "Add to Cart", isCart: true, desc: "Donate a wheelchair to Masjid al-Haram.", faqs: [{ q: "How does it work?", a: "We purchase a wheelchair on your behalf." }] },
-    'roza-kushai': { name: "Roza Kushai (Iftar)", price: 5000, img: "/images/roza.jpg", btn: "Add to Cart", isCart: true, desc: "Arrange Iftar for a fasting person.", faqs: [{ q: "What is included?", a: "Dates, water, and a basic meal." }] },
-    'tasbeeh': { name: "Tasbeeh Distribution", price: 400, img: "/images/tasbeeh.jpg", btn: "Add to Cart", isCart: true, desc: "Distribute prayer beads to worshippers in Haram.", faqs: [{ q: "How many?", a: "10 pieces of high-quality prayer beads." }] },
-    'zamzam': { name: "Ab-e-Zamzam Delivery", price: 8000, img: "/images/zamzam.jpg", btn: "Add to Cart", isCart: true, desc: "Arrange pure Zamzam water to be distributed.", faqs: [{ q: "Quantity?", a: "5 Liters of pure Zamzam water." }] },
-    'iftar-makkah': { name: "Iftar in Makkah", price: 40000, img: "/images/orphans.jpg", btn: "Add to Cart", isCart: true, desc: "Sponsor Iftar dinner for fasting people in Makkah.", faqs: [{ q: "What is included?", a: "A complete Iftar meal for fasting individuals." }] }
-  }), []);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
-    // Agar ID donations mein hai toh wo show karo, warna DB se fetch karo
-    if (servicesData[id]) {
-      setService(servicesData[id]);
-    } else {
-      const fetchPackage = async () => {
-        try {
-          const res = await API.get('/packages/all');
-          const found = res.data.find(p => p._id === id);
-          if (found) {
-            setService({
-              name: found.title,
-              price: found.price,
-              img: found.image,
-              btn: "Book Umrah Badal",
-              isCart: false,
-              desc: found.desc,
-              faqs: [{ q: "What is Umrah Badal?", a: "Umrah Badal is the act of performing Umrah on behalf of someone who is unable to do so themselves." }]
-            });
-          } else {
-            setService(servicesData['iftar-makkah']); // Fallback
-          }
-        } catch (err) {
-          setService(servicesData['iftar-makkah']); // Fallback
-        }
-      };
-      fetchPackage();
+    let active = true;
+    setService(null);
+    setLoadError(false);
+    if (LEGACY_SERVICES[id]) {
+      setService({ ...LEGACY_SERVICES[id], id });
+      return () => { active = false; };
     }
-  }, [id, servicesData]);
+
+    API.get(`/packages/${encodeURIComponent(id)}`)
+      .then(({ data }) => {
+        const pkg = data?.package || data;
+        if (!pkg?._id && !pkg?.id) throw new Error('Service not found');
+        const type = categoryOf(pkg);
+        const title = pkg.title || pkg.name || 'Service';
+        const image = pkg.image || pkg.imageUrl || pkg.thumbnail || pkg.img || '';
+        if (active) {
+          setService({
+            id: pkg._id || pkg.id,
+            name: title,
+            category: pkg.category || pkg.categoryName || pkg.type || 'Service',
+            price: Number(pkg.price || pkg.amount || pkg.cost) || 0,
+            img: image,
+            btn: type === 'donation' ? 'Add to Cart' : `Book ${title}`,
+            isCart: type === 'donation',
+            desc: pkg.desc || pkg.description || pkg.shortDescription || '',
+            faqs: [{ q: `What is ${title}?`, a: pkg.desc || pkg.description || pkg.shortDescription || title }],
+          });
+        }
+      })
+      .catch(() => { if (active) setLoadError(true); });
+
+    return () => { active = false; };
+  }, [id]);
 
   const handleBookClick = () => {
-    if (!user) {
-      openAuthModal();
-    } else {
-      navigate(`/checkout/${id}`);
+    if (service.isCart) {
+      addToCart({
+        id: service.id,
+        title: service.name,
+        price: service.price,
+        image: service.img,
+        desc: service.desc,
+        category: service.category,
+      }, qty);
+      toast.success(`${service.name} added to cart`);
+      navigate('/cart');
+      return;
     }
+    if (id === 'hajj-badal') {
+      navigate('/services?cat=Hajj%20Badal');
+      return;
+    }
+    navigate(`/checkout/${encodeURIComponent(service.id || id)}`);
   };
 
-  if (!service) return <div className="pt-20 text-center text-gray-500">Loading...</div>;
+  if (!service && !loadError) return <div className="pt-20 text-center text-gray-500">Loading service details...</div>;
+  if (!service) {
+    return (
+      <main className="min-h-[60vh] px-6 pt-28 text-center">
+        <h1 className="text-2xl font-bold text-gray-900">Service not found</h1>
+        <p className="mt-2 text-sm text-gray-500">This service may have been removed or its link is invalid.</p>
+        <Link to="/services" className="mt-5 inline-flex rounded-full bg-primary px-5 py-2.5 text-sm font-bold text-white">
+          Browse all services
+        </Link>
+      </main>
+    );
+  }
 
   const totalPrice = service.price * qty;
 
@@ -67,7 +153,7 @@ const ServiceDetailPage = ({ openAuthModal }) => {
       <div className="pt-10 pb-16 px-6 max-w-6xl mx-auto">
         
         <div className="text-sm text-gray-500 mb-8">
-          <Link to="/dashboard" className="hover:text-primary">Dashboard</Link> <span className="mx-2">/</span> <span className="text-gray-900">{service.name}</span>
+          <Link to="/services" className="hover:text-primary">All Services</Link> <span className="mx-2">/</span> <span className="text-gray-900">{service.name}</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-12 items-start mb-16">
@@ -78,6 +164,7 @@ const ServiceDetailPage = ({ openAuthModal }) => {
 
           <div className="bg-white p-8 md:p-10 rounded-3xl shadow-md border border-gray-100">
             <h1 className="text-4xl font-extrabold text-primary mb-4" style={{ fontFamily: 'Amiri, serif' }}>{service.name}</h1>
+            <p className="mb-4 text-sm font-semibold text-emerald-700">{service.category}</p>
             
             <div className="flex items-center gap-3 mb-4">
               <span className="text-3xl font-extrabold text-gray-900">PKR {service.price.toLocaleString()}</span>

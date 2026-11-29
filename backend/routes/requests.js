@@ -132,11 +132,12 @@ router.get('/all', authRequired, requireRole('Admin'), async (req, res) => {
 // ============================================================
 router.get('/overview', authRequired, requireRole('Admin'), async (req, res) => {
   try {
-    const userFields = 'firstName lastName email phone city role isVerified cnicStatus createdAt';
+    const userFields = 'firstName lastName email phone city role isVerified createdAt';
+    const performerFields = `${userFields} cnicStatus`;
 
     const [sponsors, performers, admins, sponsorCounts, performerCounts, totalRequests] = await Promise.all([
       User.find({ role: 'Sponsor' }).select(userFields).sort({ createdAt: -1 }),
-      User.find({ role: 'Performer' }).select(userFields).sort({ createdAt: -1 }),
+      User.find({ role: 'Performer' }).select(performerFields).sort({ createdAt: -1 }),
       User.find({ role: 'Admin' }).select(userFields).sort({ createdAt: -1 }),
       Order.aggregate([{ $group: { _id: '$sponsorEmail', total: { $sum: 1 } } }]),
       Order.aggregate([{ $group: { _id: '$performerEmail', total: { $sum: 1 } } }]),

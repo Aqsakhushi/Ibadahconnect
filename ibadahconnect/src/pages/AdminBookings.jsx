@@ -271,7 +271,7 @@ const AdminBookings = () => {
                   {performers
                     .filter(p => `${p.firstName} ${p.lastName}`.toLowerCase().includes(assignSearch.toLowerCase()))
                     .map(p => (
-                      <div key={p._id} className={`flex items-center justify-between p-3 rounded-xl border ${p.isVerified ? 'border-gray-200 hover:border-primary/50 hover:bg-primary/5' : 'border-gray-100 bg-gray-50 opacity-60'} transition-colors`}>
+                      <div key={p._id} className={`flex items-center justify-between p-3 rounded-xl border ${p.isVerified && p.cnicStatus === 'Verified' ? 'border-gray-200 hover:border-primary/50 hover:bg-primary/5' : 'border-gray-100 bg-gray-50 opacity-60'} transition-colors`}>
                         <div className="flex items-center gap-3">
                           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold">
                             {p.firstName ? p.firstName[0].toUpperCase() : 'P'}
@@ -279,16 +279,17 @@ const AdminBookings = () => {
                           <div>
                             <p className="font-bold text-gray-900 text-sm flex items-center gap-1.5">
                               {p.firstName} {p.lastName}
-                              {p.isVerified ? <FaCheckCircle className="text-green-500 text-xs" title="Verified" /> : <FaTimesCircle className="text-red-400 text-xs" title="Not Verified" />}
+                              {p.isVerified && p.cnicStatus === 'Verified' ? <FaCheckCircle className="text-green-500 text-xs" title="CNIC and performer approval verified" /> : <FaTimesCircle className="text-red-400 text-xs" title="CNIC or performer approval incomplete" />}
                             </p>
                             <p className="text-xs text-gray-500">{p.email}</p>
-                            {!p.isVerified && <p className="text-[10px] text-red-500 font-semibold">Pehle Performers page se verify karein</p>}
+                            {p.cnicStatus !== 'Verified' && <p className="text-[10px] text-red-500 font-semibold">CNIC verification required</p>}
+                            {p.cnicStatus === 'Verified' && !p.isVerified && <p className="text-[10px] text-red-500 font-semibold">Admin approval required on Performers page</p>}
                           </div>
                         </div>
                         <button
-                          disabled={!p.isVerified}
+                          disabled={!p.isVerified || p.cnicStatus !== 'Verified'}
                           onClick={() => handleAssign(p._id, p.firstName)}
-                          className={`px-4 py-2 rounded-lg text-xs font-bold ${p.isVerified ? 'bg-primary text-white hover:bg-primary/90' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}
+                          className={`px-4 py-2 rounded-lg text-xs font-bold ${p.isVerified && p.cnicStatus === 'Verified' ? 'bg-primary text-white hover:bg-primary/90' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}
                         >
                           Assign
                         </button>

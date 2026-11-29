@@ -1,7 +1,8 @@
 const express = require('express');
-const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const User = require('../models/User');
+const requireVerifiedPerformer = require('../middleware/requireVerifiedPerformer');
+const requireAdmin = require('../middleware/requireAdmin');
 const { generateForCompletedOrder } = require('../services/certificates');
 
 const router = express.Router();
@@ -9,7 +10,7 @@ const router = express.Router();
 const titleOf = (o) => o.packageTitle || o.serviceTitle || o.serviceType || 'Ibadah';
 
 /* ============ GET all orders (performer work board) ============ */
-router.get('/', async (req, res) => {
+router.get('/', requireAdmin, async (req, res) => {
   try {
     const orders = await Order.find().sort({ createdAt: -1 }).populate('performer', 'firstName lastName').lean();
     res.json(orders.map((o) => ({ ...o, serviceTitle: titleOf(o) })));
@@ -19,7 +20,7 @@ router.get('/', async (req, res) => {
 });
 
 /* ============ GET stats ============ */
-router.get('/stats', async (req, res) => {
+router.get('/stats', requireAdmin, async (req, res) => {
   try {
     const orders = await Order.find().lean();
     const total = orders.length;
@@ -35,14 +36,17 @@ router.get('/stats', async (req, res) => {
 });
 
 /* ============ PUT milestone update (FB-style post) ============ */
-router.put('/milestone/:id', async (req, res) => {
+router.put('/milestone/:id', requireVerifiedPerformer, async (req, res) => {
   try {
-    const { text, image, userId } = req.body;
+    const { text, image } = req.body;
     const t = String(text || '').trim();
     if (!t && !image) return res.status(400).json({ message: 'Write something or attach a photo.' });
 
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (String(order.performer || order.performerId || '') !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Only the assigned performer can submit updates.' });
+    }
 
     order.milestones = order.milestones || [];
     order.milestones.push({
@@ -51,10 +55,7 @@ router.put('/milestone/:id', async (req, res) => {
       checkedAt: new Date().toISOString(),
     });
 
-    if (order.status === 'Pending') {
-      order.status = 'In Progress';
-      if (userId && mongoose.Types.ObjectId.isValid(String(userId))) order.performer = userId;
-    }
+    if (order.status === 'Pending') order.status = 'In Progress';
     await order.save();
     res.json({ ...order.toObject(), serviceTitle: titleOf(order) });
   } catch (e) {
@@ -63,20 +64,20 @@ router.put('/milestone/:id', async (req, res) => {
 });
 
 /* ============ PUT share live location ============ */
-router.put('/location/:id', async (req, res) => {
+router.put('/location/:id', requireVerifiedPerformer, async (req, res) => {
   try {
-    const { lat, lng, userId } = req.body;
+    const { lat, lng } = req.body;
     const La = Number(lat), Lg = Number(lng);
     if (Number.isNaN(La) || Number.isNaN(Lg)) return res.status(400).json({ message: 'Invalid coordinates.' });
 
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (String(order.performer || order.performerId || '') !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Only the assigned performer can share live location.' });
+    }
 
     order.currentLocation = { lat: La, lng: Lg, updatedAt: new Date().toISOString() };
-    if (order.status === 'Pending') {
-      order.status = 'In Progress';
-      if (userId && mongoose.Types.ObjectId.isValid(String(userId))) order.performer = userId;
-    }
+    if (order.status === 'Pending') order.status = 'In Progress';
     await order.save();
     res.json({ ...order.toObject(), serviceTitle: titleOf(order) });
   } catch (e) {
@@ -124,23 +125,23 @@ router.get('/profile/:performerId', async (req, res) => {
 });
 
 /* ============ PUT submit proof ============ */
-router.put('/proof/:id', async (req, res) => {
+router.put('/proof/:id', requireVerifiedPerformer, async (req, res) => {
   try {
-    const { proofUrl, proofLocation, proofOcr, userId } = req.body;
+    const { proofUrl, proofLocation, proofOcr } = req.body;
     if (!proofUrl) return res.status(400).json({ message: 'Proof image is required.' });
 
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (String(order.performer || order.performerId || '') !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Only the assigned performer can submit proof.' });
+    }
 
     order.proofUrl = proofUrl;
     if (proofLocation) order.proofLocation = proofLocation;
     if (proofOcr) order.proofOcr = proofOcr;
     order.proofSubmittedAt = new Date();
 
-    if (order.status === 'Pending') {
-      order.status = 'In Progress';
-      if (userId && mongoose.Types.ObjectId.isValid(String(userId))) order.performer = userId;
-    }
+    if (order.status === 'Pending') order.status = 'In Progress';
     await order.save();
     res.json({ ...order.toObject(), serviceTitle: titleOf(order) });
   } catch (e) {
@@ -149,7 +150,7 @@ router.put('/proof/:id', async (req, res) => {
 });
 
 /* ============ PUT approve (admin Round B) ============ */
-router.put('/approve/:id', async (req, res) => {
+router.put('/approve/:id', requireAdmin, async (req, res) => {
   try {
     const order = await Order.findByIdAndUpdate(
       req.params.id,

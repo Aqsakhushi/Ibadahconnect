@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import API from '../api';
 import { getToken } from '../utils/auth';
 
@@ -10,6 +11,7 @@ const IconCard = () => (<svg viewBox="0 0 24 24" className="w-5 h-5" fill="none"
 const IconUserCheck = () => (<svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="9" cy="8" r="3.5" /><path d="M3 20c0-3.5 2.7-5.5 6-5.5s6 2 6 5.5" /><path d="M16 11l2 2 4-4" /></svg>);
 const IconClock = () => (<svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>);
 const IconShield = () => (<svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z" /><path d="M9.5 12l1.8 1.8 3.7-3.8" /></svg>);
+const IconLocation = () => (<svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1116 0z" /><circle cx="12" cy="10" r="2.5" /></svg>);
 
 const TYPE_META = {
   booked: { bg: 'bg-emerald-100', text: 'text-emerald-700', Icon: IconCalendar },
@@ -17,6 +19,7 @@ const TYPE_META = {
   assigned: { bg: 'bg-blue-100', text: 'text-blue-700', Icon: IconUserCheck },
   progress: { bg: 'bg-indigo-100', text: 'text-indigo-700', Icon: IconClock },
   done: { bg: 'bg-emerald-100', text: 'text-emerald-700', Icon: IconShield },
+  live: { bg: 'bg-green-100', text: 'text-green-700', Icon: IconLocation },
 };
 
 const timeAgo = (t) => {
@@ -61,6 +64,7 @@ const buildNotifications = (orders) => {
 };
 
 const Notifications = () => {
+  const navigate = useNavigate();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(() => Boolean(getToken()));
   const [read, setRead] = useState(getRead());
@@ -74,7 +78,27 @@ const Notifications = () => {
       try {
         const { data } = await API.get('/orders/mine');
         const orders = Array.isArray(data) ? data : data.orders || [];
-        if (active) setItems(buildNotifications(orders));
+        const liveItems = await Promise.all(orders
+          .filter((order) => ['Assigned', 'In Progress'].includes(order.status) && (order.performer || order.performerId))
+          .map(async (order) => {
+            try {
+              const { data: live } = await API.get(`/live/${encodeURIComponent(order._id)}`);
+              if (!live?.live) return null;
+              const code = order.trackingCode || order.orderCode || order._id;
+              const startedAt = live.startedAt || live.updatedAt || order.updatedAt || order.createdAt;
+              return {
+                id: `${order._id}-live-${live.startedAt || live.updatedAt || 'started'}`,
+                type: 'live',
+                title: 'Performer started live location',
+                body: `Your performer is sharing live GPS for order ${code}. Tap to view the location.`,
+                time: startedAt,
+                to: `/track?code=${encodeURIComponent(code)}&view=location`,
+              };
+            } catch {
+              return null;
+            }
+          }));
+        if (active) setItems([...buildNotifications(orders), ...liveItems.filter(Boolean)].sort((a, b) => new Date(b.time) - new Date(a.time)));
       } catch (requestError) {
         console.error('Could not load notifications:', requestError.message);
       } finally {
@@ -163,7 +187,10 @@ const Notifications = () => {
               return (
                 <button
                   key={n.id}
-                  onClick={() => markOne(n.id)}
+                  onClick={() => {
+                    markOne(n.id);
+                    if (n.to) navigate(n.to);
+                  }}
                   className={`w-full text-left flex items-start gap-4 bg-white rounded-2xl border shadow-sm p-4 transition-all hover:shadow-md ${isUnread ? 'border-[#D4AF37]/50 bg-gradient-to-r from-[#D4AF37]/[0.06] to-white' : 'border-gray-100'}`}
                 >
                   <div className={`w-10 h-10 rounded-full ${meta.bg} ${meta.text} flex items-center justify-center shrink-0`}>
@@ -175,6 +202,7 @@ const Notifications = () => {
                       {isUnread && <span className="w-2 h-2 rounded-full bg-[#D4AF37]" />}
                     </div>
                     <p className="text-sm text-gray-500 mt-0.5">{n.body}</p>
+                    {n.to && <p className="text-xs font-bold text-emerald-700 mt-2">Tap to view location →</p>}
                   </div>
                   <span className="text-xs font-semibold text-gray-400 shrink-0">{timeAgo(n.time)}</span>
                 </button>

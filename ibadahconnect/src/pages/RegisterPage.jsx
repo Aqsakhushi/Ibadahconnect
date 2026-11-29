@@ -165,13 +165,14 @@ export default function RegisterPage() {
   const [phone, setPhone] = useState('');
   const [country, setCountry] = useState('Pakistan');
   const [cnic, setCnic] = useState('');
-  const [cnicScan, setCnicScan] = useState({ fileName: '', preview: '', status: 'idle' }); // idle | scanning | done | failed
+  const [cnicScan, setCnicScan] = useState({ file: null, fileName: '', preview: '', status: 'idle' });
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [showPw2, setShowPw2] = useState(false);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
 
   /* already logged in? -> role-based redirect */
   useEffect(() => {
@@ -206,13 +207,19 @@ export default function RegisterPage() {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     if (cnicScan.status === 'scanning') return;
-    if (file.size > 15 * 1024 * 1024) {
-      setToast({ type: 'info', text: 'Image is too large — please upload a picture under 15MB.' });
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setToast({ type: 'error', text: 'Upload a JPG, PNG, or WebP image.' });
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setToast({ type: 'error', text: 'Image is too large — please upload a picture under 5MB.' });
+      e.target.value = '';
       return;
     }
 
     const preview = URL.createObjectURL(file);
-    setCnicScan({ fileName: file.name, preview, status: 'scanning' });
+    setCnicScan({ file, fileName: file.name, preview, status: 'scanning' });
 
     /* OCR run — dynamic import taake page package ke bina bhi crash na ho */
     let text;
@@ -223,7 +230,7 @@ export default function RegisterPage() {
       text = (data && data.text) || '';
     } catch (err) {
       const msg = String((err && err.message) || '');
-      setCnicScan({ fileName: file.name, preview, status: 'failed' });
+      setCnicScan({ file, fileName: file.name, preview, status: 'failed' });
       if (/Failed to fetch dynamically imported module|Failed to resolve|Cannot find module/i.test(msg)) {
         setToast({ type: 'info', text: 'OCR package not installed — run "npm install tesseract.js" in the frontend folder and restart the dev server.' });
       } else {
@@ -243,13 +250,17 @@ export default function RegisterPage() {
       filled++;
     }
 
-    setCnicScan({ fileName: file.name, preview, status: filled > 0 ? 'done' : 'failed' });
+    setCnicScan({ file, fileName: file.name, preview, status: filled > 0 ? 'done' : 'failed' });
     if (filled > 0) {
       setToast({ type: 'success', text: 'Details auto-filled from CNIC — please review and correct if needed.' });
     } else {
       setToast({ type: 'info', text: 'Could not read the CNIC clearly — please type your details manually.' });
     }
   };
+
+  useEffect(() => () => {
+    if (cnicScan.preview) URL.revokeObjectURL(cnicScan.preview);
+  }, [cnicScan.preview]);
 
   /* password strength */
   const checks = [
@@ -266,12 +277,25 @@ export default function RegisterPage() {
     e.preventDefault();
     if (loading) return;
 
-    if (!firstName.trim() || !lastName.trim()) return setToast({ type: 'error', text: 'Please enter your full name.' });
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setToast({ type: 'error', text: 'Please enter a valid email address.' });
-    if (phone.replace(/\D/g, '').length < 10) return setToast({ type: 'error', text: 'Please enter a valid phone number (at least 10 digits).' });
-    if (cnic && !/^\d{5}-\d{7}-\d{1}$/.test(cnic)) return setToast({ type: 'error', text: 'CNIC format must be 42101-1234567-1.' });
-    if (password.length < 6) return setToast({ type: 'error', text: 'Password must be at least 6 characters.' });
-    if (password !== confirm) return setToast({ type: 'error', text: 'Passwords do not match.' });
+    const errors = {};
+    if (firstName.trim().length < 2 || firstName.trim().length > 40) errors.firstName = 'Enter 2–40 characters.';
+    if (lastName.trim().length < 2 || lastName.trim().length > 40) errors.lastName = 'Enter 2–40 characters.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errors.email = 'Enter a valid email address.';
+    const phoneDigits = phone.replace(/\D/g, '');
+    if (!/^[+()\d\s.-]+$/.test(phone) || phoneDigits.length < 10 || phoneDigits.length > 15) errors.phone = 'Enter a phone number with 10–15 digits.';
+    if (!country) errors.country = 'Select your country.';
+    if (cnic && !/^\d{5}-\d{7}-\d{1}$/.test(cnic)) errors.cnic = 'Use the format 42101-1234567-1.';
+    if (role === 'Performer' && !/^\d{5}-\d{7}-\d{1}$/.test(cnic)) errors.cnic = 'A valid CNIC number is required for Performer registration.';
+    if (role === 'Performer' && !cnicScan.file) errors.cnicImage = 'Upload the CNIC front image for verification.';
+    if (password.length < 8 || !/[A-Z]/.test(password) || !/\d/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
+      errors.password = 'Use at least 8 characters with an uppercase letter, a number, and a symbol.';
+    }
+    if (password !== confirm) errors.confirm = 'Passwords do not match.';
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) {
+      setToast({ type: 'error', text: Object.values(errors)[0] });
+      return;
+    }
 
     setLoading(true);
     try {
@@ -284,9 +308,16 @@ export default function RegisterPage() {
         phone: phone.trim(),
         country,
       };
-      if (cnic) payload.idNumber = cnic;
+      if (role === 'Performer' && cnic) payload.cnicNumber = cnic;
 
-      await API.post('/auth/register', payload);
+      if (role === 'Performer' && cnicScan.file) {
+        const formData = new FormData();
+        Object.entries(payload).forEach(([key, value]) => formData.append(key, value));
+        formData.append('cnicImage', cnicScan.file);
+        await API.post('/auth/register', formData);
+      } else {
+        await API.post('/auth/register', payload);
+      }
 
       setToast({ type: 'success', text: 'Account created successfully! Redirecting to login...' });
       setTimeout(() => navigate('/login'), 1200);
@@ -374,7 +405,14 @@ export default function RegisterPage() {
                     <button
                       key={r}
                       type="button"
-                      onClick={() => setRole(r)}
+                      onClick={() => {
+                        setRole(r);
+                        if (r === 'Sponsor') {
+                          setCnic('');
+                          setCnicScan({ file: null, fileName: '', preview: '', status: 'idle' });
+                          setFieldErrors((current) => ({ ...current, cnic: '', cnicImage: '' }));
+                        }
+                      }}
                       className={`flex flex-col items-center gap-1.5 rounded-2xl border-2 px-4 py-4 transition-all ${
                         role === r
                           ? 'border-[#0F766E] bg-[#0F766E]/[0.06] text-[#0F766E] shadow-md shadow-emerald-900/10'
@@ -395,29 +433,33 @@ export default function RegisterPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label htmlFor="firstName" className={labelCls}>First Name</label>
-                      <input id="firstName" type="text" value={firstName} onChange={(e) => setFirstName(e.target.value)} className={inputCls} placeholder="First Name" />
+                      <input id="firstName" type="text" autoComplete="given-name" maxLength={40} required value={firstName} onChange={(e) => { setFirstName(e.target.value); setFieldErrors((current) => ({ ...current, firstName: '' })); }} aria-invalid={Boolean(fieldErrors.firstName)} className={inputCls} placeholder="First Name" />
+                      {fieldErrors.firstName && <p className="mt-1 text-xs text-red-700">{fieldErrors.firstName}</p>}
                     </div>
                     <div>
                       <label htmlFor="lastName" className={labelCls}>Last Name</label>
-                      <input id="lastName" type="text" value={lastName} onChange={(e) => setLastName(e.target.value)} className={inputCls} placeholder="Last Name " />
+                      <input id="lastName" type="text" autoComplete="family-name" maxLength={40} required value={lastName} onChange={(e) => { setLastName(e.target.value); setFieldErrors((current) => ({ ...current, lastName: '' })); }} aria-invalid={Boolean(fieldErrors.lastName)} className={inputCls} placeholder="Last Name" />
+                      {fieldErrors.lastName && <p className="mt-1 text-xs text-red-700">{fieldErrors.lastName}</p>}
                     </div>
                   </div>
 
                   {/* email */}
                   <div>
                     <label htmlFor="email" className={labelCls}>Email Address</label>
-                    <input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} placeholder="you@example.com" />
+                    <input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => { setEmail(e.target.value); setFieldErrors((current) => ({ ...current, email: '' })); }} aria-invalid={Boolean(fieldErrors.email)} className={inputCls} placeholder="you@example.com" />
+                    {fieldErrors.email && <p className="mt-1 text-xs text-red-700">{fieldErrors.email}</p>}
                   </div>
 
                   {/* phone + country */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label htmlFor="phone" className={labelCls}>Phone Number</label>
-                      <input id="phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} placeholder="0300-1234567" />
+                      <input id="phone" type="tel" autoComplete="tel" required value={phone} onChange={(e) => { setPhone(e.target.value); setFieldErrors((current) => ({ ...current, phone: '' })); }} aria-invalid={Boolean(fieldErrors.phone)} className={inputCls} placeholder="0300-1234567" />
+                      {fieldErrors.phone && <p className="mt-1 text-xs text-red-700">{fieldErrors.phone}</p>}
                     </div>
                     <div>
                       <label htmlFor="country" className={labelCls}>Country</label>
-                      <select id="country" value={country} onChange={(e) => setCountry(e.target.value)} className={inputCls}>
+                      <select id="country" value={country} onChange={(e) => { setCountry(e.target.value); setFieldErrors((current) => ({ ...current, country: '' })); }} aria-invalid={Boolean(fieldErrors.country)} className={inputCls}>
                         {COUNTRIES.map((c) => (
                           <option key={c} value={c}>{c}</option>
                         ))}
@@ -425,15 +467,16 @@ export default function RegisterPage() {
                     </div>
                   </div>
 
-                  {/* CNIC */}
-                  <div>
-                    <label htmlFor="cnic" className={labelCls}>CNIC Number <span className="font-normal text-emerald-900/40">(Optional)</span></label>
-                    <input id="cnic" type="text" inputMode="numeric" value={cnic} onChange={handleCnic} className={inputCls} placeholder="42101-1234567-1" maxLength={15} />
-                    <p className="text-xs text-emerald-900/50 mt-1.5">Optional — or upload the CNIC picture below and it fills automatically.</p>
+                  {/* CNIC is collected only for performers. */}
+                  {role === 'Performer' && <div>
+                    <label htmlFor="cnic" className={labelCls}>CNIC Number <span className="text-red-600">(Required)</span></label>
+                    <input id="cnic" type="text" inputMode="numeric" value={cnic} onChange={(e) => { handleCnic(e); setFieldErrors((current) => ({ ...current, cnic: '' })); }} aria-invalid={Boolean(fieldErrors.cnic)} className={inputCls} placeholder="42101-1234567-1" maxLength={15} />
+                    {fieldErrors.cnic && <p className="mt-1 text-xs text-red-700">{fieldErrors.cnic}</p>}
+                    <p className="text-xs text-emerald-900/50 mt-1.5">Required for performer identity review. Upload the front image below.</p>
 
                     {/* CNIC front picture -> OCR auto-fill */}
                     <label className="block cursor-pointer rounded-xl border-2 border-dashed border-emerald-900/20 bg-white/60 hover:border-[#0F766E]/60 transition px-4 py-4 mt-3">
-                      <input type="file" accept="image/*" className="hidden" onChange={handleCnicUpload} />
+                      <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleCnicUpload} />
                       {cnicScan.preview ? (
                         <div className="flex items-center gap-3">
                           <img src={cnicScan.preview} alt="CNIC front" className="w-16 h-12 object-cover rounded-lg border border-emerald-900/10 flex-shrink-0" />
@@ -461,14 +504,15 @@ export default function RegisterPage() {
                         </div>
                       )}
                     </label>
-                  </div>
+                    {fieldErrors.cnicImage && <p className="mt-1 text-xs text-red-700">{fieldErrors.cnicImage}</p>}
+                  </div>}
 
                   {/* password + confirm */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label htmlFor="password" className={labelCls}>Password</label>
                       <div className="relative">
-                        <input id="password" type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls + ' pr-11'} placeholder="••••••••" />
+                        <input id="password" type={showPw ? 'text' : 'password'} autoComplete="new-password" required value={password} onChange={(e) => { setPassword(e.target.value); setFieldErrors((current) => ({ ...current, password: '' })); }} aria-invalid={Boolean(fieldErrors.password)} className={inputCls + ' pr-11'} placeholder="••••••••" />
                         <button type="button" onClick={() => setShowPw(!showPw)} className="absolute right-3 top-1/2 -translate-y-1/2 text-emerald-900/40 hover:text-[#0F766E] transition-colors">
                           <EyeIcon off={showPw} />
                         </button>
@@ -482,16 +526,18 @@ export default function RegisterPage() {
                         {strengthLabel && (
                           <p className="text-xs mt-1 text-emerald-900/60">Strength: <span className="font-semibold">{strengthLabel}</span></p>
                         )}
+                        {fieldErrors.password && <p className="text-xs mt-1 text-red-700">{fieldErrors.password}</p>}
                       </div>
                     </div>
                     <div>
                       <label htmlFor="confirm" className={labelCls}>Confirm Password</label>
                       <div className="relative">
-                        <input id="confirm" type={showPw2 ? 'text' : 'password'} value={confirm} onChange={(e) => setConfirm(e.target.value)} className={inputCls + ' pr-11'} placeholder="••••••••" />
+                        <input id="confirm" type={showPw2 ? 'text' : 'password'} autoComplete="new-password" required value={confirm} onChange={(e) => { setConfirm(e.target.value); setFieldErrors((current) => ({ ...current, confirm: '' })); }} aria-invalid={Boolean(fieldErrors.confirm)} className={inputCls + ' pr-11'} placeholder="••••••••" />
                         <button type="button" onClick={() => setShowPw2(!showPw2)} className="absolute right-3 top-1/2 -translate-y-1/2 text-emerald-900/40 hover:text-[#0F766E] transition-colors">
                           <EyeIcon off={showPw2} />
                         </button>
                       </div>
+                      {fieldErrors.confirm && <p className="mt-1 text-xs text-red-700">{fieldErrors.confirm}</p>}
                     </div>
                   </div>
                 </div>

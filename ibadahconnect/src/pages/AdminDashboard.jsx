@@ -1,36 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate, Outlet } from 'react-router-dom';
-import { FaTachometerAlt, FaUsers, FaBox, FaCalendarCheck, FaUserCheck, FaHistory, FaSignOutAlt, FaMoneyBillWave, FaSearch, FaBell, FaScroll } from 'react-icons/fa';
+import { Link, NavLink, useNavigate, Outlet } from 'react-router-dom';
+import { FaTachometerAlt, FaUsers, FaBox, FaCalendarCheck, FaUserCheck, FaHistory, FaSignOutAlt, FaMoneyBillWave, FaScroll, FaHourglassHalf, FaCheckCircle, FaTimesCircle, FaReceipt, FaSearch, FaBell } from 'react-icons/fa';
 import BrandLogo from '../components/BrandLogo';
 import API from '../api';
-import { logout } from '../utils/auth';
-
-// Try compatible route aliases through the central API client.
-async function apiGetAny(paths, skipAuthRedirect = false) {
-  const list = Array.isArray(paths) ? paths : [paths];
-  const errors = [];
-  for (const path of list) {
-    try {
-      const { data } = await API.get(path, { timeout: 5000, skipAuthRedirect });
-      return data;
-    } catch (error) {
-      errors.push(error.response?.status ? `HTTP ${error.response.status}` : error.message);
-    }
-  }
-  throw new Error(errors.join(' | ') || 'No API path configured.');
-}
-
-// Accepts a raw array OR wrapped shapes like { users: [...] } / { data: [...] }
-const asArray = (d) => {
-  if (Array.isArray(d)) return d;
-  if (d && typeof d === 'object') {
-    if (Array.isArray(d.users)) return d.users;
-    if (Array.isArray(d.data)) return d.data;
-    if (Array.isArray(d.packages)) return d.packages;
-    if (Array.isArray(d.orders)) return d.orders;
-  }
-  return [];
-};
+import { getCurrentUser, logout } from '../utils/auth';
 
 /* ------------------------------------------------------------------
    SPONSOR RESOLVER (fixes the "Unknown" names in Recent Bookings)
@@ -65,16 +38,6 @@ function sponsorInfoOf(ord, usersById) {
   return { name: name || 'Unknown', email: (base && base.email) || '' };
 }
 
-// Short human-readable reason for the banner: "HTTP 401", "timeout", ...
-const summarizeError = (err) => {
-  const msg = (err && err.message) || '';
-  const statuses = [...new Set(msg.match(/HTTP \d+/g) || [])].map((s) => s.replace('HTTP ', ''));
-  if (statuses.length) return `HTTP ${statuses.join('/')}`;
-  if (/abort/i.test(msg)) return 'timeout';
-  if (/fetch/i.test(msg)) return 'connection refused';
-  return 'network error';
-};
-
 // Animated Counter (NaN-safe: works even if `end` is undefined/null)
 const Counter = ({ end, duration = 1500 }) => {
   const [count, setCount] = useState(0);
@@ -96,59 +59,32 @@ const Counter = ({ end, duration = 1500 }) => {
 
 // Overview Component (Dashboard Stats & Recent Bookings)
 export const AdminOverview = () => {
-  const [stats, setStats] = useState({ users: 0, packages: 0, orders: 0, revenue: 0 });
+  const [stats, setStats] = useState({});
   const [recentOrders, setRecentOrders] = useState([]);
-  const [failedList, setFailedList] = useState([]); // e.g. ["Users: HTTP 401"]
-  const [usersById, setUsersById] = useState({});   // sponsor id -> user doc (name/email lookup)
+  const [failedList, setFailedList] = useState([]);
+  const usersById = {};
 
   useEffect(() => {
     let alive = true;
 
-    const fetchStats = async (background = false) => {
-      // INDEPENDENT fetches: if one endpoint fails, the others still display.
-      const targets = [
-        { key: 'Users', paths: ['/auth/all-users', '/users'] },
-        { key: 'Packages', paths: ['/packages/all', '/packages'] },
-        { key: 'Orders', paths: ['/orders/all', '/orders'] },
-      ];
-
-      const results = await Promise.allSettled(targets.map((t) => apiGetAny(t.paths, background)));
-      if (!alive) return;
-
-      const failed = [];
-      results.forEach((res, i) => {
-        const key = targets[i].key;
-        if (res.status === 'fulfilled') {
-          const arr = asArray(res.value);
-          if (key === 'Users') {
-            // Build sponsor lookup: order refs that are raw ids get real names from here
-            const map = {};
-            arr.forEach((u) => { if (u && u._id) map[String(u._id)] = u; });
-            setUsersById(map);
-            setStats((s) => ({ ...s, users: arr.length }));
-          }
-          if (key === 'Packages') setStats((s) => ({ ...s, packages: arr.length }));
-          if (key === 'Orders') {
-            const totalRevenue = arr.reduce((sum, o) => sum + (Number(o && o.price) || 0), 0);
-            setStats((s) => ({ ...s, orders: arr.length, revenue: totalRevenue }));
-            setRecentOrders(arr.slice(0, 5));
-          }
-        } else {
-          failed.push(`${key}: ${summarizeError(res.reason)}`);
-          console.error(
-            `[AdminDashboard] ${key} failed:`,
-            res.reason && res.reason.message ? res.reason.message : res.reason
-          );
-        }
-      });
-
-      setFailedList(failed);
+    const fetchStats = async () => {
+      try {
+        const { data } = await API.get('/admin/overview');
+        if (!alive) return;
+        setStats(data.stats || {});
+        setRecentOrders(Array.isArray(data.recentOrders) ? data.recentOrders : []);
+        setFailedList([]);
+      } catch (error) {
+        if (!alive) return;
+        const status = error.response?.status;
+        setFailedList([status ? `Overview: HTTP ${status}` : 'Overview: backend connection failed']);
+        console.error('[AdminDashboard] overview failed:', error.message);
+      }
     };
 
     fetchStats();
-    // AUTO REFRESH: counters update themselves every 15 seconds.
-    const timer = setInterval(() => fetchStats(true), 15000);
-    const onFocus = () => fetchStats(true); // also refresh when the tab regains focus
+    const timer = setInterval(fetchStats, 15000);
+    const onFocus = () => fetchStats();
     window.addEventListener('focus', onFocus);
 
     return () => {
@@ -158,36 +94,36 @@ export const AdminOverview = () => {
     };
   }, []);
 
-  const ordersFailed = failedList.some((f) => f.startsWith('Orders'));
-  const allFailed = failedList.length === 3;
+  const adminUser = getCurrentUser() || {};
+  const adminName = [adminUser.firstName, adminUser.lastName].filter(Boolean).join(' ') || adminUser.name || 'Admin';
+  const metricCards = [
+    { label: 'Total Users', value: stats.totalUsers, icon: FaUsers, href: '/admin/users', color: 'bg-blue-50 text-blue-600' },
+    { label: 'Total Performers', value: stats.totalPerformers, icon: FaUserCheck, href: '/admin/performers', color: 'bg-purple-50 text-purple-600' },
+    { label: 'Pending Approvals', value: stats.pendingPerformerApprovals, icon: FaHourglassHalf, href: '/admin/performers', color: 'bg-amber-50 text-amber-600' },
+    { label: 'Approved Performers', value: stats.approvedPerformers, icon: FaCheckCircle, href: '/admin/performers', color: 'bg-green-50 text-green-600' },
+    { label: 'Total Orders', value: stats.totalOrders, icon: FaCalendarCheck, href: '/admin/bookings', color: 'bg-blue-50 text-blue-600' },
+    { label: 'Pending Orders', value: stats.pendingOrders, icon: FaHourglassHalf, href: '/admin/bookings', color: 'bg-amber-50 text-amber-600' },
+    { label: 'Active Orders', value: stats.activeOrders, icon: FaCalendarCheck, href: '/admin/bookings', color: 'bg-purple-50 text-purple-600' },
+    { label: 'Completed Orders', value: stats.completedOrders, icon: FaCheckCircle, href: '/admin/bookings', color: 'bg-green-50 text-green-600' },
+    { label: 'Cancelled Orders', value: stats.cancelledOrders, icon: FaTimesCircle, href: '/admin/bookings', color: 'bg-red-50 text-red-600' },
+    { label: 'Payment Transactions', value: stats.totalPayments, icon: FaReceipt, href: '/admin/payments', color: 'bg-blue-50 text-blue-600' },
+    { label: 'Paid Revenue', value: `PKR ${(Number(stats.totalRevenue) || 0).toLocaleString()}`, icon: FaMoneyBillWave, href: '/admin/payments', color: 'bg-green-50 text-green-600', currency: true },
+    { label: 'Pending Payments', value: stats.pendingPayments, icon: FaHourglassHalf, href: '/admin/payments', color: 'bg-amber-50 text-amber-600' },
+    { label: 'Paid Donations', value: `PKR ${(Number(stats.totalDonations) || 0).toLocaleString()}`, icon: FaBox, href: '/admin/donations', color: 'bg-purple-50 text-purple-600', currency: true },
+  ];
 
   return (
     <div>
       {/* PARTIAL-FAILURE BANNER — shows exactly which endpoint failed and why */}
       {failedList.length > 0 && (
         <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4 text-sm text-red-700">
-          <p className="font-bold mb-1">
-            {allFailed
-              ? 'Backend API not reachable — all endpoints failed'
-              : 'Some live data could not load'}
-          </p>
+          <p className="font-bold mb-1">Admin overview data could not load</p>
           <ul className="list-disc ml-5 space-y-0.5 mb-2">
             {failedList.map((f) => (
               <li key={f}>{f}</li>
             ))}
           </ul>
-          <ul className="list-disc ml-5 space-y-1">
-            <li>
-              Test the backend in the browser: <b>http://localhost:5000/api/packages/all</b> — it should print JSON.
-            </li>
-            <li>
-              If nothing opens there, start the backend (backend folder → <b>npm start</b>, port 5000).
-            </li>
-            <li>
-              If it says <b>HTTP 401/403</b>, log out and log in as admin again (token expired).
-            </li>
-          </ul>
-          <p className="mt-2 text-xs text-red-500">Retrying automatically every 15 seconds...</p>
+          <p className="mt-2 text-xs text-red-500">The dashboard will retry automatically every 15 seconds.</p>
         </div>
       )}
 
@@ -201,52 +137,24 @@ export const AdminOverview = () => {
         <div className="absolute inset-0 bg-gradient-to-r from-[#0a1a14]/95 via-[#0a1a14]/80 to-[#1B5E20]/40"></div>
         <div className="relative p-8 md:p-10 h-full flex flex-col justify-center z-10">
           <h1 className="text-3xl md:text-4xl font-extrabold text-white mb-2" style={{ fontFamily: 'Amiri, serif' }}>Dashboard Overview</h1>
-          <p className="text-gray-300 text-base">Welcome back, Super Admin. Here is what's happening today.</p>
+          <p className="text-gray-300 text-base">Welcome back, {adminName}. Here is the latest verified activity.</p>
         </div>
       </div>
 
-      {/* Premium Stats Cards with Icons */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-10">
-
-        <Link to="/admin/users" className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm hover:shadow-lg hover:border-blue-500 hover:-translate-y-1 transition-all cursor-pointer block flex items-center gap-5">
-          <div className="w-14 h-14 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl">
-            <FaUsers />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-gray-500 mb-1">Total Users</p>
-            <h3 className="text-3xl font-extrabold text-gray-900"><Counter end={stats.users} /></h3>
-          </div>
-        </Link>
-
-        <Link to="/admin/packages" className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm hover:shadow-lg hover:border-green-500 hover:-translate-y-1 transition-all cursor-pointer block flex items-center gap-5">
-          <div className="w-14 h-14 rounded-xl bg-green-50 text-green-600 flex items-center justify-center text-2xl">
-            <FaBox />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-gray-500 mb-1">Total Packages</p>
-            <h3 className="text-3xl font-extrabold text-gray-900"><Counter end={stats.packages} /></h3>
-          </div>
-        </Link>
-
-        <Link to="/admin/bookings" className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm hover:shadow-lg hover:border-yellow-500 hover:-translate-y-1 transition-all cursor-pointer block flex items-center gap-5">
-          <div className="w-14 h-14 rounded-xl bg-yellow-50 text-yellow-600 flex items-center justify-center text-2xl">
-            <FaCalendarCheck />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-gray-500 mb-1">Total Bookings</p>
-            <h3 className="text-3xl font-extrabold text-gray-900"><Counter end={stats.orders} /></h3>
-          </div>
-        </Link>
-
-        <Link to="/admin/bookings" className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm hover:shadow-lg hover:border-primary hover:-translate-y-1 transition-all cursor-pointer block flex items-center gap-5">
-          <div className="w-14 h-14 rounded-xl bg-primary/10 text-primary flex items-center justify-center text-2xl">
-            <FaMoneyBillWave />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-gray-500 mb-1">Total Revenue</p>
-            <h3 className="text-3xl font-extrabold text-primary">PKR <Counter end={stats.revenue} /></h3>
-          </div>
-        </Link>
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-10">
+        {metricCards.map(({ label, value, icon: Icon, href, color, currency }) => (
+          <Link key={label} to={href} className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm hover:shadow-lg hover:-translate-y-0.5 transition-all flex items-center gap-4">
+            <div className={`w-12 h-12 rounded-xl ${color} flex items-center justify-center text-xl shrink-0`}>
+              <Icon />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-gray-500 mb-1">{label}</p>
+              <h3 className="text-xl font-extrabold text-gray-900 truncate">
+                {currency ? value : <Counter end={value} />}
+              </h3>
+            </div>
+          </Link>
+        ))}
       </div>
 
       {/* Recent Bookings Table with Avatars */}
@@ -277,7 +185,7 @@ export const AdminOverview = () => {
               {recentOrders.length === 0 ? (
                 <tr>
                   <td colSpan="4" className="text-center py-6 text-gray-500">
-                    {ordersFailed ? 'Waiting for backend connection...' : 'No bookings yet.'}
+                    {failedList.length ? 'Recent bookings could not be loaded.' : 'No bookings yet.'}
                   </td>
                 </tr>
               ) : (
@@ -296,8 +204,8 @@ export const AdminOverview = () => {
                         </div>
                       </div>
                     </td>
-                    <td className="py-3 px-4 text-gray-600 font-medium">{ord.serviceType || 'Service'}</td>
-                    <td className="py-3 px-4 text-gray-900 font-bold">PKR {(Number(ord.price) || 0).toLocaleString()}</td>
+                    <td className="py-3 px-4 text-gray-600 font-medium">{ord.packageTitle || ord.packageName || ord.serviceType || 'Service'}</td>
+                    <td className="py-3 px-4 text-gray-900 font-bold">PKR {(Number(ord.totalPrice || ord.price) || 0).toLocaleString()}</td>
                     <td className="py-3 px-4">
                       <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
                         ord.status === 'Completed' ? 'bg-green-50 text-green-600 border-green-200' :
@@ -322,10 +230,18 @@ export const AdminOverview = () => {
 // Main Layout Component
 const AdminDashboard = () => {
   const navigate = useNavigate();
+  const [adminSearch, setAdminSearch] = useState('');
+  const adminUser = getCurrentUser() || {};
+  const adminName = [adminUser.firstName, adminUser.lastName].filter(Boolean).join(' ') || adminUser.name || 'Admin';
 
   const handleLogout = () => {
     logout();
     navigate('/');
+  };
+  const submitAdminSearch = (event) => {
+    event.preventDefault();
+    const query = adminSearch.trim();
+    if (query) navigate(`/admin/users?search=${encodeURIComponent(query)}`);
   };
 
   return (
@@ -339,37 +255,15 @@ const AdminDashboard = () => {
           <p className="text-[10px] text-gray-300 mt-2 uppercase tracking-widest">Admin Panel</p>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto">
-          <Link to="/admin" end className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-100 hover:bg-white/10 hover:text-white transition-all font-semibold text-base">
-            <FaTachometerAlt className="text-lg w-5" /> Dashboard
-          </Link>
-          <Link to="/admin/users" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-100 hover:bg-white/10 hover:text-white transition-all font-semibold text-base">
-            <FaUsers className="text-lg w-5" /> Manage Users
-          </Link>
-          <Link to="/admin/packages" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-100 hover:bg-white/10 hover:text-white transition-all font-semibold text-base">
-            <FaBox className="text-lg w-5" /> Manage Packages
-          </Link>
-          <Link to="/admin/bookings" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-100 hover:bg-white/10 hover:text-white transition-all font-semibold text-base">
-            <FaCalendarCheck className="text-lg w-5" /> View Bookings
-          </Link>
-          <Link to="/admin/performers" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-100 hover:bg-white/10 hover:text-white transition-all font-semibold text-base">
-            <FaUserCheck className="text-lg w-5" /> Performer Requests
-          </Link>
-          <Link to="/admin/history" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-100 hover:bg-white/10 hover:text-white transition-all font-semibold text-base">
-            <FaHistory className="text-lg w-5" /> History
-          </Link>
-          <Link to="/admin/rules" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-100 hover:bg-white/10 hover:text-white transition-all font-semibold text-base">
-            <FaScroll className="text-lg w-5" /> Rules & Regulations
-          </Link>
-        </nav>
+        <AdminNavigation />
 
         {/* Admin Profile Box at Bottom */}
         <div className="mt-auto pt-4 border-t border-white/10">
           <div className="flex items-center gap-3 px-2 py-2 mb-3">
-            <div className="w-10 h-10 rounded-full bg-accent flex items-center justify-center text-white font-bold text-sm">A</div>
+            <div className="w-10 h-10 rounded-full bg-accent flex items-center justify-center text-white font-bold text-sm">{adminName[0].toUpperCase()}</div>
             <div>
-              <p className="text-sm font-bold text-white">Admin</p>
-              <p className="text-xs text-gray-300">admin@ibadah.com</p>
+              <p className="text-sm font-bold text-white">{adminName}</p>
+              <p className="text-xs text-gray-300">{adminUser.email || 'Admin account'}</p>
             </div>
           </div>
           <button onClick={handleLogout} className="w-full flex items-center gap-3 px-4 py-3 rounded-lg text-red-300 hover:bg-red-500/20 hover:text-white font-semibold text-sm transition-colors">
@@ -381,34 +275,74 @@ const AdminDashboard = () => {
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto">
         {/* Header with Search Bar and Notification Icon */}
-        <header className="bg-white border-b border-gray-200 px-8 py-4 flex justify-between items-center sticky top-0 z-20">
-          <div className="relative w-64 hidden md:block">
+        <header className="bg-white border-b border-gray-200 px-4 md:px-8 py-4 flex justify-between items-center sticky top-0 z-20">
+          <form onSubmit={submitAdminSearch} className="relative w-64 hidden md:block">
             <input
-              type="text"
-              placeholder="Search..."
+              type="search"
+              value={adminSearch}
+              onChange={(event) => setAdminSearch(event.target.value)}
+              placeholder="Search users..."
+              aria-label="Search users"
               className="w-full pl-10 pr-4 py-2 rounded-lg bg-gray-50 border border-gray-200 focus:outline-none focus:border-primary text-sm"
             />
             <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          </div>
+          </form>
           <h2 className="text-lg font-bold text-gray-800 md:hidden">Admin Portal</h2>
           <div className="flex items-center gap-6">
-            <button className="relative text-gray-500 hover:text-primary">
+            <Link to="/admin/history" aria-label="View recent admin activity" className="relative text-gray-500 hover:text-primary">
               <FaBell className="text-lg" />
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white"></span>
-            </button>
+            </Link>
             <div className="flex items-center gap-3">
-              <span className="text-sm font-medium text-gray-700 hidden md:block">Super Admin</span>
-              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">A</div>
+              <span className="text-sm font-medium text-gray-700 hidden md:block">{adminName}</span>
+              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">{adminName[0].toUpperCase()}</div>
             </div>
           </div>
         </header>
 
-        <div className="p-8">
+        <div className="md:hidden border-b bg-white px-3 py-2 overflow-x-auto">
+          <AdminNavigation horizontal />
+        </div>
+        <div className="p-4 md:p-8">
           <Outlet />
         </div>
       </main>
     </div>
   );
 };
+
+function AdminNavigation({ horizontal = false }) {
+  const items = [
+    { to: '/admin', end: true, icon: FaTachometerAlt, label: 'Dashboard' },
+    { to: '/admin/users', icon: FaUsers, label: 'Users' },
+    { to: '/admin/performers', icon: FaUserCheck, label: 'Performers' },
+    { to: '/admin/bookings', icon: FaCalendarCheck, label: 'Bookings' },
+    { to: '/admin/packages', icon: FaBox, label: 'Services' },
+    { to: '/admin/donations', icon: FaBox, label: 'Donations' },
+    { to: '/admin/payments', icon: FaMoneyBillWave, label: 'Payments' },
+    { to: '/admin/reports', icon: FaHistory, label: 'Reports' },
+    { to: '/admin/history', icon: FaHistory, label: 'Activity' },
+    { to: '/admin/rules', icon: FaScroll, label: 'Rules' },
+  ];
+  return (
+    <nav className={horizontal ? 'flex min-w-max gap-2' : 'flex-1 space-y-1 overflow-y-auto'}>
+      {items.map(({ to, end, icon: Icon, label }) => (
+        <NavLink
+          key={to}
+          to={to}
+          end={end}
+          className={({ isActive }) => `${horizontal
+            ? 'flex items-center gap-2 px-3 py-2 rounded-full whitespace-nowrap text-xs font-semibold'
+            : 'flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-semibold text-sm'} ${
+            isActive
+              ? horizontal ? 'bg-green-800 text-white' : 'bg-white/20 text-white'
+              : horizontal ? 'text-gray-600 hover:bg-gray-100' : 'text-gray-100 hover:bg-white/10 hover:text-white'
+          }`}
+        >
+          <Icon className={horizontal ? 'shrink-0' : 'text-lg w-5'} /> {label}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
 
 export default AdminDashboard;

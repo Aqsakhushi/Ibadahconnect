@@ -102,10 +102,12 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import API from '../api';
 import { logout } from '../utils/auth';
+import OrderChat from '../components/OrderChat';
+import DashboardAIChat from '../components/DashboardAIChat';
 import toast from 'react-hot-toast';
 import {
   FaTasks, FaSignOutAlt, FaUserCircle, FaHistory, FaStar, FaRegComment, FaCog, FaWallet,
-  FaCommentDots, FaSearch, FaBell, FaPaperPlane, FaTimesCircle, FaCheck, FaUserTag,
+  FaCommentDots, FaSearch, FaBell, FaTimesCircle, FaCheck, FaUserTag,
   FaMoneyBillWave, FaPrayingHands, FaPlay, FaTrophy, FaSyncAlt, FaVideo, FaMosque,
   FaCheckCircle, FaHourglassHalf, FaLock, FaExternalLinkAlt, FaUserCheck, FaScroll, FaMapMarkerAlt, FaRobot,
   FaCamera, FaImage, FaKey, FaUpload, FaUsers, FaHandshake, FaBuilding,
@@ -1233,6 +1235,7 @@ const PerformerDashboard = () => {
   // browser grants it, amber "Location off" card with a Try again button when
   // it is blocked or not granted yet (Try again fires the permission prompt).
   const [pageGeo, setPageGeo] = useState('checking'); // checking | on | off
+  const [liveShareStatus, setLiveShareStatus] = useState('idle'); // idle | sharing | error
   const checkPageGeo = useCallback((askIfBlocked) => {
     if (!navigator.geolocation) { setPageGeo('off'); return; }
     const ok = () => setPageGeo('on');
@@ -1299,10 +1302,6 @@ const PerformerDashboard = () => {
 
   // Chat state
   const [isChatOpen, setIsChatOpen] = useState(false);
-  const [chatMessages, setChatMessages] = useState([
-    { sender: 'Admin', text: 'Welcome to the IbadahConnect Performer Portal!' }
-  ]);
-  const [newMessage, setNewMessage] = useState('');
 
   // ===== v4 FEATURES STATE =====
   const [available, setAvailable] = useState(() => LS.get('ic_available', true));
@@ -1337,14 +1336,23 @@ const PerformerDashboard = () => {
   const browserNotif = (title, body) => { try { if ('Notification' in window && Notification.permission === 'granted') new Notification(title, { body }); } catch { /* ignore */ } };
 
   // ---------- DATA HELPERS ----------
-  const performerIdOf = useCallback((o) => (o.performer ? (typeof o.performer === 'object' ? o.performer._id : o.performer) : null), []);
-  const isMine = useCallback((o) => performerIdOf(o) === user.id, [performerIdOf, user.id]);
+  const performerIdOf = useCallback((order) => {
+    const performer = order.performer || order.performerId;
+    if (!performer) return '';
+    return String(typeof performer === 'object' ? performer._id || performer.id || '' : performer);
+  }, []);
+  const isMine = useCallback(
+    (order) => performerIdOf(order) === String(user.id || user._id || ''),
+    [performerIdOf, user.id, user._id]
+  );
 
   const fetchTasks = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const res = await API.get('/orders/all', { skipAuthRedirect: silent });
-      setAllOrders(res.data);
+      const orders = Array.isArray(res.data) ? res.data : res.data?.orders;
+      if (!Array.isArray(orders)) throw new Error('Orders response is not a list.');
+      setAllOrders(orders);
     } catch (err) {
       if (!silent) toast.error('Failed to load tasks. Please check the server.');
     } finally {
@@ -1410,6 +1418,72 @@ const PerformerDashboard = () => {
   const newRequests = allOrders.filter(o => o.status === 'Pending');
   const isBusy = !!(myAssigned || myActive);
   const acceptingTasks = available && !isBusy;
+  const chatOrder = myActive || myAssigned;
+  const activeOrderId = myActive?._id || myActive?.id;
+  const handleOpenOrderChat = () => {
+    if (!chatOrder) {
+      toast('You can message the sponsor after an order is assigned to you.');
+      return;
+    }
+    setIsChatOpen(true);
+  };
+
+  useEffect(() => {
+    const orderId = activeOrderId;
+    if (!orderId || pageGeo !== 'on' || !navigator.geolocation) {
+      setLiveShareStatus('idle');
+      return undefined;
+    }
+
+    let active = true;
+    let requestInFlight = false;
+    let reportedFailure = false;
+    const performerName = [user.firstName, user.lastName].filter(Boolean).join(' ');
+    const shareCurrentPosition = () => {
+      if (!active || requestInFlight) return;
+      requestInFlight = true;
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+        try {
+          await API.post(`/live/${orderId}`, {
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            performerName,
+          });
+          if (active) setLiveShareStatus('sharing');
+        } catch {
+          if (active) setLiveShareStatus('error');
+          if (!reportedFailure) {
+            reportedFailure = true;
+            toast.error('Could not share live location with the sponsor. Please try again.');
+          }
+        } finally {
+          requestInFlight = false;
+        }
+        },
+        (error) => {
+          requestInFlight = false;
+          if (!active) return;
+          setLiveShareStatus('error');
+          if (error.code === 1) setPageGeo('off');
+          if (!reportedFailure) {
+            reportedFailure = true;
+            toast.error(error.code === 1
+              ? 'Location permission is blocked. Allow location access and try again.'
+              : 'Could not read your current location. Please check your device location settings.');
+          }
+        },
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+      );
+    };
+    shareCurrentPosition();
+    const timer = setInterval(shareCurrentPosition, 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [activeOrderId, pageGeo, user.firstName, user.lastName]);
 
   const PRICE_HIDDEN = 'Price Hidden — Rules & Regulations Apply';
   const performerType = user.performerType || 'Ibadah Team';
@@ -1448,7 +1522,7 @@ const PerformerDashboard = () => {
 
   // ---------- PROFILE COMPLETION METER ----------
   const profileChecks = [
-    { label: 'CNIC Verified', done: !!user.isVerified, icon: FaIdCard, hint: 'CNIC verification is completed by Admin during onboarding.' },
+    { label: 'CNIC Verified', done: user.cnicStatus === 'Verified', icon: FaIdCard, hint: 'CNIC verification is completed by Admin during onboarding.' },
     { label: 'Profile Photo', done: !!profilePic, icon: FaCamera, hint: 'Upload your photo from the Profile & Stats tab.' },
     { label: 'Bank / Payout Details', done: !!(bank.accName && bank.accNo), icon: FaUniversity, hint: 'Add your bank details in Profile & Stats — required for payouts.' },
     { label: 'Guide Read', done: guideRead, icon: FaQuran, hint: 'Open Rules & Regulations to complete the guide (+40 points).' },
@@ -1991,16 +2065,6 @@ const PerformerDashboard = () => {
     }
   };
 
-  const handleSendMessage = (e) => {
-    e.preventDefault();
-    if (!newMessage.trim()) return;
-    setChatMessages([...chatMessages, { sender: 'Me', text: newMessage }]);
-    setNewMessage('');
-    setTimeout(() => {
-      setChatMessages(prev => [...prev, { sender: 'Admin', text: 'Noted. JazakAllah Khair!' }]);
-    }, 1500);
-  };
-
   const menuItems = [
     { id: 'tasks', icon: <FaTasks />, label: 'Dashboard' },
     { id: 'history', icon: <FaHistory />, label: 'History' },
@@ -2017,6 +2081,7 @@ const PerformerDashboard = () => {
   return (
     <div className="min-h-screen bg-[#FAFBF9] text-[#2A332E] ibd-pro pb-20 md:pb-0 flex flex-col">
       <style>{FONT_CSS}</style>
+      <DashboardAIChat floating />
 
       {/* ============ HEADER (same logo & colour scheme as the main website) ============ */}
       <header className="bg-white border-b border-[#E5E9E4] sticky top-0 z-40">
@@ -2091,8 +2156,8 @@ const PerformerDashboard = () => {
                 </div>
               )}
             </div>
-            <button onClick={() => setIsChatOpen(true)} className="text-sm text-[#48534C] hover:text-[#0F4D38] px-1 py-2 hidden md:flex items-center gap-1.5 transition-colors">
-              <FaCommentDots /> Live chat
+            <button onClick={handleOpenOrderChat} className="text-sm text-[#48534C] hover:text-[#0F4D38] px-1 py-2 hidden md:flex items-center gap-1.5 transition-colors">
+              <FaCommentDots /> Message sponsor
             </button>
             {/* ===== v7.1 PROFILE NAME MENU (old left sidebar now opens here) ===== */}
             <div className="relative">
@@ -2110,7 +2175,7 @@ const PerformerDashboard = () => {
                 )}
                 <span className="hidden sm:block text-left leading-tight">
                   <span className="block text-sm font-extrabold text-[#18261F] max-w-[130px] truncate">{user && user.firstName} {user && user.lastName}</span>
-                  <span className="block text-[9px] font-bold uppercase tracking-wider text-[#69786F]">{user && user.isVerified ? 'Verified Performer' : 'Verification pending'}</span>
+                  <span className="block text-[9px] font-bold uppercase tracking-wider text-[#69786F]">{user && user.isVerified && user.cnicStatus === 'Verified' ? 'Verified Performer' : 'Verification pending'}</span>
                 </span>
                 <FaChevronDown className={`text-[10px] text-[#69786F] transition-transform ${profileOpen ? 'rotate-180' : ''}`} />
               </button>
@@ -2129,7 +2194,7 @@ const PerformerDashboard = () => {
                       <div className="min-w-0">
                         <p className="text-sm font-extrabold text-[#18261F] truncate">{user && user.firstName} {user && user.lastName}</p>
                         <p className="text-[10px] text-[#69786F] flex items-center gap-1 mt-0.5">
-                          {user && user.isVerified ? <><FaUserCheck className="text-[#257657]" /> Verified Performer</> : 'Verification pending'}
+                          {user && user.isVerified && user.cnicStatus === 'Verified' ? <><FaUserCheck className="text-[#257657]" /> Verified Performer</> : 'Verification pending'}
                         </p>
                       </div>
                     </div>
@@ -2203,7 +2268,16 @@ const PerformerDashboard = () => {
                 </button>
                 <p className="text-[13px] leading-snug text-[#38423C] min-w-0">
                   <span className="font-bold text-[#18261F]">{pageGeo === 'checking' ? 'Checking location…' : pageGeo === 'on' ? 'Location on' : 'Location off'}</span>
-                  {' — '}{pageGeo === 'on' ? 'your GPS pin is live; tap the switch to open your map page.' : 'Your browser is blocking location — allow Location access for this site, then try again.'}
+                  {' — '}
+                  {pageGeo === 'on'
+                    ? (myActive
+                      ? (liveShareStatus === 'sharing'
+                        ? 'Your live GPS is being shared with the sponsor’s Track Order page.'
+                        : liveShareStatus === 'error'
+                          ? 'Could not share GPS with the sponsor. Check your connection and try again.'
+                          : 'Live GPS sharing with the sponsor will start as soon as your location is received.')
+                      : 'GPS is ready. Your live location will be shared with the sponsor while an active task is in progress.')
+                    : 'Allow Location access for this site, then try again to share live GPS with the sponsor.'}
                 </p>
                 {pageGeo !== 'on' && (
                   <button onClick={() => checkPageGeo(true)} className="ml-auto flex-shrink-0 text-sm font-bold text-[#257657] hover:text-[#0F4D38] transition-colors">Try again</button>
@@ -2374,8 +2448,8 @@ const PerformerDashboard = () => {
                           <button onClick={quickUploadProof} className="border border-[#CBD4CB] hover:bg-gray-50 text-[#1F2F25] text-sm font-medium px-5 py-2.5 rounded-lg bg-white flex items-center gap-2 transition-colors">
                             <FaUpload /> Upload proof
                           </button>
-                          <button onClick={() => setIsChatOpen(true)} className="text-[#2B3B31] hover:text-black text-sm font-medium px-3 py-2.5 flex items-center gap-2 transition-colors">
-                            <FaCommentDots /> Message admin
+                          <button onClick={handleOpenOrderChat} className="text-[#2B3B31] hover:text-black text-sm font-medium px-3 py-2.5 flex items-center gap-2 transition-colors">
+                            <FaCommentDots /> Message sponsor
                           </button>
                         </div>
                       );
@@ -2917,8 +2991,8 @@ const PerformerDashboard = () => {
                 <button onClick={quickUploadProof} className="h-20 rounded-lg border border-[#D5DCD5] bg-white hover:bg-[#F4F7F4] text-[#18261F] flex flex-col items-center justify-center gap-1.5 text-xs font-bold transition-colors">
                   <FaUpload className="text-sm text-[#0F4D38]" /> Upload Proof
                 </button>
-                <button onClick={() => setIsChatOpen(true)} className="h-20 rounded-lg border border-[#D5DCD5] bg-white hover:bg-[#F4F7F4] text-[#18261F] flex flex-col items-center justify-center gap-1.5 text-xs font-bold transition-colors">
-                  <FaCommentDots className="text-sm text-[#0F4D38]" /> Chat Admin
+                <button onClick={handleOpenOrderChat} className="h-20 rounded-lg border border-[#D5DCD5] bg-white hover:bg-[#F4F7F4] text-[#18261F] flex flex-col items-center justify-center gap-1.5 text-xs font-bold transition-colors">
+                  <FaCommentDots className="text-sm text-[#0F4D38]" /> Message Sponsor
                 </button>
                 <button onClick={() => { markGuideRead(); navigate('/performer-rules'); }} className="h-20 rounded-lg border border-[#D5DCD5] bg-white hover:bg-[#F4F7F4] text-[#18261F] flex flex-col items-center justify-center gap-1.5 text-xs font-bold transition-colors">
                   <FaScroll className="text-sm text-[#C29845]" /> Read Guide
@@ -2959,7 +3033,7 @@ const PerformerDashboard = () => {
               </button>
               <div className="min-w-0">
                 <h2 className="font-serif text-xl md:text-2xl text-[#163D2E] leading-tight truncate">Your live location</h2>
-                <p className="text-[11px] text-[#69786F] leading-tight">This is you — standing here. Every proof you upload carries this same GPS pin.</p>
+                <p className="text-[11px] text-[#69786F] leading-tight">Your location is shared with the sponsor while your assigned task is in progress. Proof uploads also include this GPS pin.</p>
               </div>
             </div>
             <span className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full flex-shrink-0 ${pageGeo === 'on' ? 'bg-[#0F4D38] text-white' : 'bg-white border border-[#D5DCD5] text-[#55635B]'}`}>
@@ -3024,7 +3098,7 @@ const PerformerDashboard = () => {
             <div className="md:col-span-3">
               <h3 className="text-sm font-semibold text-white mb-4">Support</h3>
               <ul className="space-y-2.5 text-sm text-[#9BB1A5]">
-                <li><button onClick={() => setIsChatOpen(true)} className="hover:text-white transition-colors">Message admin</button></li>
+                <li><button onClick={handleOpenOrderChat} className="hover:text-white transition-colors">Message sponsor</button></li>
                 <li><a href="https://wa.me/923390138178" target="_blank" rel="noreferrer" className="hover:text-white transition-colors">WhatsApp +92 339 0138178</a></li>
                 <li><button onClick={() => { markGuideRead(); navigate('/performer-rules'); }} className="hover:text-white transition-colors">Performer guide</button></li>
               </ul>
@@ -3368,25 +3442,12 @@ const PerformerDashboard = () => {
         </div>
       )}
 
-      {/* ================= LIVE CHAT ================= */}
-      {isChatOpen && (
-        <div className="fixed bottom-0 right-0 m-4 w-full max-w-sm bg-white rounded-t-2xl shadow-2xl border border-gray-200 z-50 flex flex-col" style={{ height: '500px' }}>
-          <div className="bg-primary text-white p-4 flex justify-between items-center rounded-t-2xl">
-            <div className="flex items-center gap-2"><div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div><h3 className="font-bold">Live Support / Admin</h3></div>
-            <button onClick={() => setIsChatOpen(false)} className="hover:bg-white/20 p-1 rounded-full"><FaTimesCircle /></button>
-          </div>
-          <div className="flex-1 p-4 space-y-3 overflow-y-auto bg-gray-50">
-            {chatMessages.map((msg, idx) => (
-              <div key={idx} className={`flex ${msg.sender === 'Me' ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[75%] px-4 py-2 rounded-2xl text-sm ${msg.sender === 'Me' ? 'bg-primary text-white rounded-br-sm' : 'bg-white text-gray-800 rounded-bl-sm shadow-sm border border-gray-100'}`}>{msg.text}</div>
-              </div>
-            ))}
-          </div>
-          <form onSubmit={handleSendMessage} className="p-3 border-t border-gray-100 flex gap-2 bg-white rounded-b-2xl">
-            <input type="text" placeholder="Type a message..." value={newMessage} onChange={(e) => setNewMessage(e.target.value)} className="flex-1 px-4 py-2 rounded-full bg-gray-100 focus:outline-none text-sm" />
-            <button type="submit" className="bg-accent text-dark p-2.5 rounded-full hover:bg-yellow-500 transition-colors w-10 h-10 flex items-center justify-center"><FaPaperPlane className="text-sm" /></button>
-          </form>
-        </div>
+      {isChatOpen && chatOrder && (
+        <OrderChat
+          orderId={chatOrder._id || chatOrder.id}
+          orderCode={chatOrder.orderCode || chatOrder.trackingCode}
+          onClose={() => setIsChatOpen(false)}
+        />
       )}
     </div>
   );

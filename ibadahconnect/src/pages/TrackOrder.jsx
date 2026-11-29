@@ -31,12 +31,14 @@
 // ============================================================================
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import API from '../api';
+import OrderChat from '../components/OrderChat';
+import { getCurrentUser } from '../utils/auth';
 import {
   FaBoxOpen, FaCertificate, FaCheck, FaClipboardCheck, FaClock, FaCrosshairs,
-  FaEnvelope, FaHourglassHalf, FaImage, FaLock, FaMapMarkedAlt, FaMapMarkerAlt,
-  FaMoneyBillWave, FaMosque, FaPhoneAlt, FaSearchLocation, FaSpinner,
+  FaComments, FaHourglassHalf, FaImage, FaLock, FaMapMarkedAlt, FaMapMarkerAlt,
+  FaMoneyBillWave, FaMosque, FaSearchLocation, FaSpinner,
   FaUserCheck, FaVideo, FaWhatsapp,
 } from 'react-icons/fa';
 
@@ -203,8 +205,8 @@ async function fetchLiveLocation(orderKey) {
   const q = encodeURIComponent(pickStr(orderKey).trim());
   if (!q) return null;
   const urls = [
-    `/track/${q}/location`,
     `/live/${q}`,
+    `/track/${q}/location`,
     `/live-location/${q}`,
     `/orders/${q}/live`,
     `/track/live/${q}`,
@@ -213,15 +215,19 @@ async function fetchLiveLocation(orderKey) {
     try {
       const { data } = await API.get(u);
       if (!data) continue;
-      const d = data.latest || data.live || data.location || data.data || data;
+      if (data.live === false && data.source === 'proof') continue;
+      const d = data.latest || data.location || data.data ||
+        (data.live && typeof data.live === 'object' ? data.live : data);
       const lat = num(d.lat ?? d.latitude);
       const lng = num(d.lng ?? d.lon ?? d.longitude);
       if (lat == null || lng == null) continue;
+      const updatedAt = d.updatedAt || d.createdAt || d.at || d.time || '';
+      if (!updatedAt && data.live !== true) continue;
       return {
         lat,
         lng,
         accuracy: num(d.accuracy) || 0,
-        updatedAt: d.updatedAt || d.at || d.time || new Date().toISOString(),
+        updatedAt: updatedAt || new Date().toISOString(),
         performerName: pickStr(d.performerName || d.name),
       };
     } catch {
@@ -249,7 +255,7 @@ function normalizeOrder(raw) {
       .join(', ');
   }
   if (!packageLine) {
-    const nm = pickStr(o.name || o.packageName || o.title).trim();
+    const nm = pickStr(o.name || o.packageName || o.packageTitle || o.serviceTitle || o.title).trim();
     const q = num(o.quantity || o.qty) || 1;
     packageLine = nm ? (q > 1 ? `${nm} x${q}` : nm) : 'Your Ibadah Order';
   }
@@ -262,8 +268,15 @@ function normalizeOrder(raw) {
 
   const amount = num(o.totalAmount ?? o.amount ?? o.grandTotal ?? o.price ?? o.total);
   const status = pickStr(o.status || o.orderStatus).trim();
+  const populatedPerformer = o.performer && typeof o.performer === 'object'
+    ? `${pickStr(o.performer.firstName)} ${pickStr(o.performer.lastName)}`.trim()
+    : '';
   const performerName = pickStr(
-    o.performerName || (o.performer && (o.performer.name || o.performer.performerName)) || ''
+    o.performerName ||
+    o.performerNameFromProfile ||
+    (o.performer && (o.performer.name || o.performer.performerName)) ||
+    populatedPerformer ||
+    ''
   ).trim();
   const performerCity = pickStr(o.performerCity || (o.performer && o.performer.city)).trim();
 
@@ -700,14 +713,15 @@ function LiveLocationCard({ n, live }) {
     };
   }, []);
 
-  const ageSec = live?.updatedAt && now != null
-    ? (now - new Date(live.updatedAt).getTime()) / 1000
+  const updatedAtMs = live?.updatedAt ? new Date(live.updatedAt).getTime() : NaN;
+  const ageSec = Number.isFinite(updatedAtMs) && now != null
+    ? (now - updatedAtMs) / 1000
     : null;
-  const liveFresh = ageSec != null && ageSec < 120;
+  const liveFresh = ageSec != null && ageSec >= 0 && ageSec < 120;
   const seenText = ageSec == null ? '' : (ageSec < 60 ? '<1 MIN AGO' : `${Math.floor(ageSec / 60)} MIN AGO`);
 
   return (
-    <div style={CARD}>
+    <div id="live-location-card" style={CARD}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <h2 style={{ ...H2, margin: 0 }}><FaMapMarkedAlt style={{ color: GOLD }} /> Live Location</h2>
         {liveFresh ? (
@@ -901,67 +915,19 @@ function CtaBlock() {
   );
 }
 
-function FooterBlock() {
-  const linkCol = { fontSize: 14, color: '#cfe0cf', lineHeight: 2, textDecoration: 'none' };
-  return (
-    <footer style={{ background: GREEN_DARK, color: '#e8f2e8', padding: '44px 16px 28px' }}>
-      <div style={{ maxWidth: 1040, margin: '0 auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 28 }}>
-        <div>
-          <div style={{ fontSize: 20, fontWeight: 800, color: GOLD, marginBottom: 10 }}>IbadahConnect</div>
-          <p style={{ fontSize: 13, color: '#cfe0cf', lineHeight: 1.7, margin: 0 }}>
-            IbadahConnect is Pakistan&apos;s trusted platform for Badal Umrah, Badal Hajj and Sadaqah -
-            performed by CNIC-verified scholars inside Masjid al-Haram, Makkah, with live proof and an official certificate.
-          </p>
-          <div style={{ marginTop: 14, fontSize: 12, fontWeight: 700, color: '#9fb8a0' }}>Secure Payments</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-            {['Easypaisa', 'JazzCash', 'Bank Transfer', 'Debit / Credit Card'].map((p) => (
-              <span key={p} style={{ border: '1px solid #2c5b31', borderRadius: 8, padding: '4px 10px', fontSize: 11, color: '#cfe0cf' }}>{p}</span>
-            ))}
-          </div>
-        </div>
-        <div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: '#ffffff', marginBottom: 10 }}>Quick Links</div>
-          {[['Home', '/'], ['Our Services', '/services'], ['How It Works', '/how-it-works'], ['Reviews', '/reviews'], ['FAQs', '/faqs']].map(([label, to]) => (
-            <div key={label}><Link to={to} style={linkCol}>{label}</Link></div>
-          ))}
-        </div>
-        <div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: '#ffffff', marginBottom: 10 }}>Our Services</div>
-          {['Umrah Badal', 'Hajj Badal', 'Donation & Sadqa', 'Donate in Mecca'].map((label) => (
-            <div key={label}><Link to="/services" style={linkCol}>{label}</Link></div>
-          ))}
-        </div>
-        <div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: '#ffffff', marginBottom: 10 }}>Get In Touch</div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, color: '#cfe0cf' }}>
-            <FaPhoneAlt style={{ color: GOLD }} /> +92 339 0138178
-          </div>
-          <a href="https://wa.me/923390138178" style={{ ...linkCol, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FaWhatsapp style={{ color: GOLD }} /> WhatsApp - Instant Reply
-          </a>
-          <a href="mailto:ibadahconnect@gmail.com" style={{ ...linkCol, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FaEnvelope style={{ color: GOLD }} /> ibadahconnect@gmail.com
-          </a>
-        </div>
-      </div>
-      <div style={{ maxWidth: 1040, margin: '26px auto 0', borderTop: '1px solid #2c5b31', paddingTop: 14, fontSize: 12, color: '#9fb8a0', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <span>IbadahConnect - Badal Umrah, Badal Hajj &amp; Sadaqah with live proof.</span>
-        <span>Copyright {new Date().getFullYear()} IbadahConnect. All rights reserved.</span>
-      </div>
-    </footer>
-  );
-}
-
 // -------------------------------- main -------------------------------------
 
 export default function TrackOrder() {
   const params = useParams();
+  const [searchParams] = useSearchParams();
+  const currentUser = getCurrentUser();
   const [code, setCode] = useState(() => pickStr(localStorage.getItem('ic_track_code')).trim());
   const [order, setOrder] = useState(null);
   const [live, setLive] = useState(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
-  const autoTried = useRef(false);
+  const [recentOrders, setRecentOrders] = useState([]);
+  const [chatOpen, setChatOpen] = useState(false);
 
   const load = useCallback(async (c, silent) => {
     const q = pickStr(c).trim();
@@ -984,16 +950,33 @@ export default function TrackOrder() {
   }, []);
 
   useEffect(() => {
-    if (autoTried.current) return;
-    autoTried.current = true;
-    const fromUrl = pickStr(params.orderId || params.code).trim();
+    const fromUrl = pickStr(
+      searchParams.get('code') ||
+      searchParams.get('order') ||
+      params.orderId ||
+      params.code
+    ).trim();
     const saved = pickStr(localStorage.getItem('ic_track_code')).trim();
     const q = fromUrl || saved;
     if (q) {
       setCode(q);
       load(q);
     }
-  }, [params, load]);
+  }, [params, searchParams, load]);
+
+  useEffect(() => {
+    let alive = true;
+    if (code) return undefined;
+    API.get('/orders/mine')
+      .then(({ data }) => {
+        if (!alive) return;
+        setRecentOrders(Array.isArray(data) ? data.slice(0, 5) : []);
+      })
+      .catch(() => {
+        if (alive) setRecentOrders([]);
+      });
+    return () => { alive = false; };
+  }, [code]);
 
   // Silent auto-refresh every 60s — new proofs land without a manual reload.
   useEffect(() => {
@@ -1012,9 +995,10 @@ export default function TrackOrder() {
   useEffect(() => {
     if (!orderKey) return undefined;
     let dead = false;
+    setLive(null);
     const tick = async () => {
       const l = await fetchLiveLocation(orderKey);
-      if (!dead && l) setLive(l);
+      if (!dead) setLive(l);
     };
     tick();
     const t = setInterval(tick, 10000);
@@ -1025,6 +1009,15 @@ export default function TrackOrder() {
   }, [orderKey]);
 
   const n = useMemo(() => (order ? normalizeOrder(order) : null), [order]);
+  const viewLocation = searchParams.get('view') === 'location';
+
+  useEffect(() => {
+    if (!n || !viewLocation) return undefined;
+    const timer = window.setTimeout(() => {
+      document.getElementById('live-location-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [n, viewLocation]);
 
   return (
     <div style={{ minHeight: '100vh', background: '#f5f7f5', fontFamily: "'Outfit', sans-serif", color: '#1c2b1e' }}>
@@ -1056,11 +1049,51 @@ export default function TrackOrder() {
           </button>
         </div>
 
+        {!order && !loading && recentOrders.length > 0 ? (
+          <div style={{ ...CARD, padding: 14, marginBottom: 14 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: '#718071', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '.08em' }}>
+              Your recent orders
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {recentOrders.map((item) => {
+                const recentCode = pickStr(item.trackingCode || item.orderCode || item.code || item._id).trim();
+                if (!recentCode) return null;
+                return (
+                  <button
+                    type="button"
+                    key={item._id || recentCode}
+                    onClick={() => {
+                      setCode(recentCode);
+                      load(recentCode);
+                    }}
+                    style={{ border: '1px solid #dfe8df', borderRadius: 999, background: '#f4f8f4', color: GREEN_DARK, padding: '7px 12px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    {recentCode}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {err ? <div style={{ color: '#b3261e', fontWeight: 600, fontSize: 14, margin: '-8px 0 14px' }}>{err}</div> : null}
 
         {n ? (
           <>
             <OrderCard n={n} />
+            {currentUser?.role === 'Sponsor' && (n.raw.performer || n.raw.performerId || n.performerName) ? (
+              <button
+                type="button"
+                onClick={() => setChatOpen(true)}
+                style={{ ...CARD, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, color: GREEN_DARK, cursor: 'pointer', textAlign: 'left' }}
+              >
+                <span>
+                  <strong style={{ display: 'block', fontSize: 15 }}>Message your performer</strong>
+                  <span style={{ display: 'block', marginTop: 4, color: '#66766a', fontSize: 13 }}>Private chat for this order. Messages refresh automatically.</span>
+                </span>
+                <FaComments style={{ color: GOLD, fontSize: 22, flexShrink: 0 }} />
+              </button>
+            ) : null}
             <ProgressCard n={n} />
             <LatestUpdateCard n={n} />
             <ProofGallery n={n} />
@@ -1076,7 +1109,13 @@ export default function TrackOrder() {
 
       <DuaBlock />
       <CtaBlock />
-      <FooterBlock />
+      {chatOpen && n && (
+        <OrderChat
+          orderId={String(n.raw._id || n.raw.id)}
+          orderCode={n.code}
+          onClose={() => setChatOpen(false)}
+        />
+      )}
     </div>
   );
 }

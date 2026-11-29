@@ -29,8 +29,17 @@ const PerformerOnboarding = () => {
     }
   }, [navigate]);
 
-  const handleNext = () => setStep(step + 1);
-  const handleSkip = () => setStep(step + 1);
+  const handleNext = () => {
+    if (step === 1 && !data.profilePic) {
+      toast.error('Upload a profile picture before continuing.');
+      return;
+    }
+    if (step === 3 && !data.umrahProof) {
+      toast.error('Upload your Umrah visa or ticket proof before continuing.');
+      return;
+    }
+    setStep((current) => current + 1);
+  };
 
   // ============================================================
   // REAL SAVE: every file upload goes straight to the server + DB.
@@ -38,6 +47,11 @@ const PerformerOnboarding = () => {
   const handleFileUpload = async (e, field) => {
     const file = e.target.files[0];
     if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      toast.error('Choose a JPG, PNG, or WebP image.');
+      e.target.value = '';
+      return;
+    }
     if (file.size > 8 * 1024 * 1024) {
       toast.error('Photo must be under 8 MB.');
       e.target.value = '';
@@ -72,15 +86,17 @@ const PerformerOnboarding = () => {
 
   // Step 2: experience is saved to the DB as well
   const handleExperienceNext = async () => {
-    if (!data.experience) { handleNext(); return; }
+    if (!data.experience) {
+      toast.error('Select your Umrah/Hajj experience to continue.');
+      return;
+    }
     setSavingField('experience');
     try {
       await API.put(`/auth/user/${getCurrentUser()?.id}`, { experience: data.experience });
       syncLocalUser({ experience: data.experience });
       handleNext();
     } catch {
-      toast.error('Experience not saved — you can update it later in Settings.');
-      handleNext();
+      toast.error('Could not save your experience. Please try again.');
     } finally {
       setSavingField('');
     }
@@ -110,13 +126,6 @@ const PerformerOnboarding = () => {
       </div>
 
       <div className="bg-white rounded-3xl shadow-xl border border-gray-100 p-8 w-full max-w-md relative">
-        {/* Skip Button */}
-        {step < 4 && (
-          <button onClick={handleSkip} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 text-sm font-semibold">
-            Skip
-          </button>
-        )}
-
         {/* STEP 1: Profile Picture */}
         {step === 1 && (
           <div className="text-center">
@@ -142,7 +151,7 @@ const PerformerOnboarding = () => {
                 {savingField === 'profilePic' ? <><span className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin"></span> Uploading...</> : <><FaUpload /> Upload from Gallery</>}
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   className="hidden"
                   onChange={(e) => handleFileUpload(e, 'profilePic')}
                 />
@@ -151,7 +160,7 @@ const PerformerOnboarding = () => {
                 {savingField === 'profilePic' ? 'Wait...' : <><FaCamera /> Take Photo</>}
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   capture="user"
                   className="hidden"
                   onChange={(e) => handleFileUpload(e, 'profilePic')}
@@ -159,7 +168,7 @@ const PerformerOnboarding = () => {
               </label>
             </div>
 
-            <button onClick={handleNext} className="w-full bg-primary text-white font-bold py-3 rounded-xl hover:bg-primary/90 transition-colors flex items-center justify-center gap-2">
+            <button onClick={handleNext} disabled={!data.profilePic || Boolean(savingField)} className="w-full bg-primary text-white font-bold py-3 rounded-xl hover:bg-primary/90 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
               Next <FaArrowRight />
             </button>
           </div>
@@ -186,7 +195,7 @@ const PerformerOnboarding = () => {
             </div>
             <button
               onClick={handleExperienceNext}
-              disabled={savingField === 'experience'}
+              disabled={savingField === 'experience' || !data.experience}
               className="w-full bg-primary text-white font-bold py-3 rounded-xl hover:bg-primary/90 transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {savingField === 'experience' ? <><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span> Saving...</> : <>Continue <FaArrowRight /></>}
@@ -217,7 +226,7 @@ const PerformerOnboarding = () => {
                   {savingField === 'umrahProof' ? <><span className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin"></span> Uploading...</> : <><FaUpload /> Upload Ticket/Visa</>}
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     className="hidden"
                     onChange={(e) => handleFileUpload(e, 'umrahProof')}
                   />
@@ -226,7 +235,7 @@ const PerformerOnboarding = () => {
                   {savingField === 'umrahProof' ? 'Wait...' : <><FaCamera /> Take Photo</>}
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     capture="environment"
                     className="hidden"
                     onChange={(e) => handleFileUpload(e, 'umrahProof')}
@@ -235,7 +244,7 @@ const PerformerOnboarding = () => {
               </div>
             </div>
 
-            <button onClick={handleNext} className="w-full bg-primary text-white font-bold py-3 rounded-xl hover:bg-primary/90 transition-colors flex items-center justify-center gap-2">
+            <button onClick={handleNext} disabled={!data.umrahProof || Boolean(savingField)} className="w-full bg-primary text-white font-bold py-3 rounded-xl hover:bg-primary/90 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
               Submit Proof <FaArrowRight />
             </button>
           </div>

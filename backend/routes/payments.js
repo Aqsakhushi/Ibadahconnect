@@ -26,10 +26,10 @@ const JC = {
 const REAL_MODE = Boolean(JC.mid && JC.pass && JC.salt);
 
 // POST /api/payments/jazzcash/pay
-// body: { orderCodes: ['IC-2025-XXXXXX'], amount: 50000, phone: '03001234567', cnic: '123456' }
+// body: { orderCodes: ['IC-2025-XXXXXX'], amount: 50000, phone: '03001234567' }
 router.post('/jazzcash/pay', async (req, res) => {
   try {
-    const { orderCodes, amount, phone, cnic } = req.body;
+    const { orderCodes, amount, phone } = req.body;
 
     if (!Array.isArray(orderCodes) || orderCodes.length === 0) {
       return res.status(400).json({ success: false, message: 'No order codes received.' });
@@ -40,10 +40,6 @@ router.post('/jazzcash/pay', async (req, res) => {
     if (!/^03\d{9}$/.test(String(phone || ''))) {
       return res.status(400).json({ success: false, message: 'Invalid JazzCash mobile number. Format: 03001234567' });
     }
-    if (!/^\d{6}$/.test(String(cnic || ''))) {
-      return res.status(400).json({ success: false, message: 'Invalid CNIC last 6 digits.' });
-    }
-
     let txnRef;
     let mode = 'simulation';
 
@@ -71,7 +67,6 @@ router.post('/jazzcash/pay', async (req, res) => {
         pp_BillReference: 'IBADAHCONNECT',
         pp_Description: 'IbadahConnect Order Payment',
         pp_MobileNumber: String(phone),
-        pp_CNICLast6Digits: String(cnic),
       };
 
       const hashString = Object.keys(params).sort().map((k) => params[k]).join('&');

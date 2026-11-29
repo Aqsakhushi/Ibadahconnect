@@ -3,24 +3,29 @@ import API from '../api';
 import toast from 'react-hot-toast';
 import {
   FaCheckCircle, FaTimesCircle, FaMapMarkerAlt, FaPhone, FaEnvelope, FaUserCheck, FaIdCard,
-  FaTrash, FaCalendarAlt, FaMosque, FaUsers, FaStar, FaHandshake, FaBuilding, FaHourglassHalf,
+  FaCalendarAlt, FaMosque, FaUsers, FaStar, FaHandshake, FaBuilding, FaHourglassHalf,
   FaEye, FaLink, FaGlobe
 } from 'react-icons/fa';
 
 const AdminPerformers = () => {
   const [performers, setPerformers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [deleteId, setDeleteId] = useState(null); // delete confirmation popup
+  const [error, setError] = useState('');
   const [agencyInput, setAgencyInput] = useState({}); // { performerId: { name, website } }
   const [agencyBusy, setAgencyBusy] = useState('');
+  const [rejectionReasons, setRejectionReasons] = useState({});
 
   const fetchPerformers = useCallback(async () => {
+    setError('');
+    setLoading(true);
     try {
       const res = await API.get('/auth/performers');
-      setPerformers(res.data);
-      setLoading(false);
+      setPerformers(Array.isArray(res.data) ? res.data : []);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Error fetching performers.');
+      const message = error.response?.data?.message || 'Error fetching performers.';
+      setError(message);
+      toast.error(message);
+    } finally {
       setLoading(false);
     }
   }, []);
@@ -31,22 +36,36 @@ const AdminPerformers = () => {
 
   const handleVerify = async (id, isVerified = true) => {
     try {
-      await API.put(`/auth/verify-performer/${id}`, { isVerified });
-      setPerformers(performers.map(p => p._id === id ? { ...p, isVerified } : p));
-      toast.success(isVerified ? "Performer verified successfully!" : "Verification removed.");
+      const status = isVerified ? 'Approved' : 'Pending';
+      await API.put(`/auth/performer-status/${id}`, { status });
+      setPerformers(current => current.map(p => p._id === id
+        ? { ...p, isVerified, performerStatus: status, performerRejectionReason: '' }
+        : p));
+      toast.success(isVerified ? 'Performer approved successfully.' : 'Performer returned to pending review.');
     } catch (err) {
-      toast.error(err.response?.data?.message || "Error verifying performer.");
+      toast.error(err.response?.data?.message || 'Could not update performer status.');
     }
   };
 
-  const handleDelete = async (id) => {
+  const handleStatus = async (id, status) => {
+    const reason = status === 'Rejected' ? String(rejectionReasons[id] || '').trim() : '';
+    if (status === 'Rejected' && !reason) {
+      toast.error('Enter a reason before rejecting this performer.');
+      return;
+    }
     try {
-      await API.delete(`/auth/user/${id}`);
-      setPerformers(performers.filter(p => p._id !== id));
-      setDeleteId(null);
-      toast.success("Performer removed from platform.");
+      await API.put(`/auth/performer-status/${id}`, { status, reason });
+      setPerformers(current => current.map(p => p._id === id
+        ? {
+          ...p,
+          performerStatus: status,
+          isVerified: status === 'Approved',
+          performerRejectionReason: status === 'Rejected' ? reason : '',
+        }
+        : p));
+      toast.success(`Performer status updated to ${status}.`);
     } catch (err) {
-      toast.error(err.response?.data?.message || "Error deleting performer.");
+      toast.error(err.response?.data?.message || 'Could not update performer status.');
     }
   };
 
@@ -98,7 +117,12 @@ const AdminPerformers = () => {
         </span>
       </div>
 
-      {performers.length === 0 ? (
+      {error ? (
+        <div className="bg-red-50 border border-red-200 rounded-xl p-5 text-sm text-red-700 flex items-center justify-between gap-4">
+          <span>{error}</span>
+          <button onClick={fetchPerformers} className="font-bold underline">Retry</button>
+        </div>
+      ) : performers.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-gray-200 p-12 text-center">
           <FaUserCheck className="text-5xl text-gray-300 mx-auto mb-4" />
           <p className="text-gray-500 font-medium">No performer requests yet.</p>
@@ -138,9 +162,13 @@ const AdminPerformers = () => {
 
                 {/* Status Badge */}
                 <span className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
-                  req.isVerified ? 'bg-green-50 text-green-700 border-green-200' : 'bg-yellow-50 text-yellow-700 border-yellow-200'
+                  (req.performerStatus || (req.isVerified ? 'Approved' : 'Pending')) === 'Approved'
+                    ? 'bg-green-50 text-green-700 border-green-200'
+                    : (req.performerStatus === 'Rejected' ? 'bg-red-50 text-red-700 border-red-200' :
+                      req.performerStatus === 'Suspended' ? 'bg-gray-100 text-gray-700 border-gray-200' :
+                        'bg-yellow-50 text-yellow-700 border-yellow-200')
                 }`}>
-                  {req.isVerified ? 'Verified' : 'Pending Verification'}
+                  {req.performerStatus || (req.isVerified ? 'Approved' : 'Pending')}
                 </span>
               </div>
 
@@ -150,8 +178,12 @@ const AdminPerformers = () => {
                 <p className="text-sm text-gray-700 flex items-center gap-2"><FaPhone className="text-gray-400 w-4" /> {req.phone || 'N/A'}</p>
                 <p className="text-sm text-gray-700 flex items-center gap-2"><FaEnvelope className="text-gray-400 w-4" /> {req.email}</p>
                 <p className="text-sm text-gray-700 flex items-center gap-2"><FaIdCard className="text-gray-400 w-4" /> Role: {req.role} • ID: <span className="text-[11px] font-mono text-gray-400">{req._id.slice(-8)}</span></p>
+                <p className="text-sm text-gray-700 flex items-center gap-2"><FaIdCard className="text-gray-400 w-4" /> CNIC verification: <span className={`font-semibold ${req.cnicStatus === 'Verified' ? 'text-green-700' : 'text-amber-700'}`}>{req.cnicStatus || 'Unverified'}</span></p>
                 {req.experience && (
                   <p className="text-sm text-gray-700 flex items-center gap-2"><FaStar className="text-amber-400 w-4" /> Experience: <span className="font-bold">{req.experience}</span></p>
+                )}
+                {req.performerStatus === 'Rejected' && req.performerRejectionReason && (
+                  <p className="text-sm text-red-700"><span className="font-semibold">Rejection reason:</span> {req.performerRejectionReason}</p>
                 )}
 
                 {/* UMRAH PROOF (visa/ticket photo from onboarding) */}
@@ -233,62 +265,74 @@ const AdminPerformers = () => {
 
               {/* Action Buttons Section */}
               <div className="p-4 bg-white flex justify-between items-center border-t border-gray-100">
-                {req.isVerified ? (
-                  <div className="flex items-center gap-3">
-                    <span className="flex items-center gap-2 text-green-600 text-xs font-bold"><FaCheckCircle /> Verified &amp; Ready</span>
-                    <button
-                      onClick={() => handleVerify(req._id, false)}
-                      className="text-[11px] text-amber-600 hover:text-amber-700 font-bold hover:underline"
-                    >
-                      Unverify
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-3">
-                    <button
-                      onClick={() => handleDelete(req._id)}
-                      className="flex items-center gap-2 px-4 py-2 rounded-lg text-red-600 border border-red-200 hover:bg-red-50 font-semibold text-xs transition-colors"
-                    >
-                      <FaTimesCircle /> Reject
-                    </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!['Approved', 'Suspended'].includes(req.performerStatus || (req.isVerified ? 'Approved' : 'Pending')) && (
                     <button
                       onClick={() => handleVerify(req._id, true)}
-                      className="flex items-center gap-2 px-4 py-2 rounded-lg text-white bg-primary hover:bg-primary/90 font-semibold text-xs transition-colors shadow-sm"
+                      disabled={req.cnicStatus !== 'Verified'}
+                      title={req.cnicStatus !== 'Verified' ? 'CNIC verification is required before approval.' : undefined}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-lg text-white font-semibold text-xs transition-colors shadow-sm ${req.cnicStatus === 'Verified' ? 'bg-primary hover:bg-primary/90' : 'bg-gray-300 cursor-not-allowed'}`}
                     >
-                      <FaCheckCircle /> Verify &amp; Approve
+                      <FaCheckCircle /> Approve
                     </button>
-                  </div>
-                )}
-                {/* Delete (to remove old test entries) */}
-                <button
-                  onClick={() => setDeleteId(req._id)}
-                  title="Delete performer"
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-red-500 hover:bg-red-50 font-semibold text-xs transition-colors"
-                >
-                  <FaTrash /> Delete
-                </button>
+                  )}
+                  {(req.performerStatus || (req.isVerified ? 'Approved' : 'Pending')) === 'Approved' && req.cnicStatus !== 'Verified' && (
+                    <button
+                      onClick={() => handleStatus(req._id, 'Pending')}
+                      className="px-3 py-2 rounded-lg text-amber-700 border border-amber-200 hover:bg-amber-50 font-semibold text-xs"
+                    >
+                      Return to CNIC review
+                    </button>
+                  )}
+                  {['Pending', undefined].includes(req.performerStatus) && !req.isVerified && (
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        aria-label={`Rejection reason for ${req.firstName || 'performer'}`}
+                        placeholder="Reason required to reject"
+                        value={rejectionReasons[req._id] || ''}
+                        onChange={(event) => setRejectionReasons(current => ({ ...current, [req._id]: event.target.value }))}
+                        className="min-w-40 rounded-lg border border-gray-200 px-3 py-2 text-xs"
+                      />
+                      <button
+                        onClick={() => handleStatus(req._id, 'Rejected')}
+                        className="flex items-center gap-2 px-3 py-2 rounded-lg text-red-600 border border-red-200 hover:bg-red-50 font-semibold text-xs"
+                      >
+                        <FaTimesCircle /> Reject
+                      </button>
+                    </div>
+                  )}
+                  {(req.performerStatus || (req.isVerified ? 'Approved' : 'Pending')) === 'Approved' && (
+                    <button
+                      onClick={() => handleStatus(req._id, 'Suspended')}
+                      className="px-3 py-2 rounded-lg text-amber-700 border border-amber-200 hover:bg-amber-50 font-semibold text-xs"
+                    >
+                      Suspend
+                    </button>
+                  )}
+                  {req.performerStatus === 'Suspended' && (
+                    <button
+                      onClick={() => handleStatus(req._id, 'Approved')}
+                      className="px-3 py-2 rounded-lg text-green-700 border border-green-200 hover:bg-green-50 font-semibold text-xs"
+                    >
+                      Reinstate
+                    </button>
+                  )}
+                  {req.performerStatus === 'Rejected' && (
+                    <button
+                      onClick={() => handleVerify(req._id, false)}
+                      className="px-3 py-2 rounded-lg text-gray-700 border border-gray-200 hover:bg-gray-50 font-semibold text-xs"
+                    >
+                      Return to review
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {deleteId && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setDeleteId(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 text-center" onClick={e => e.stopPropagation()}>
-            <div className="w-14 h-14 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
-              <FaTrash className="text-red-500 text-xl" />
-            </div>
-            <h3 className="font-bold text-gray-900 text-lg mb-2">Delete this performer?</h3>
-            <p className="text-gray-500 text-sm mb-6">This performer will be permanently removed from the platform. This action cannot be undone.</p>
-            <div className="flex gap-3">
-              <button onClick={() => setDeleteId(null)} className="flex-1 py-2.5 rounded-xl bg-gray-100 text-gray-600 font-bold hover:bg-gray-200 text-sm">Cancel</button>
-              <button onClick={() => handleDelete(deleteId)} className="flex-1 py-2.5 rounded-xl bg-red-500 text-white font-bold hover:bg-red-600 text-sm">Yes, Delete</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

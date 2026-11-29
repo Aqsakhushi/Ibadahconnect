@@ -38,22 +38,32 @@ export function CartProvider({ children }) {
 
   useEffect(() => {
     localStorage.setItem('cart', JSON.stringify(cartItems));
+    window.dispatchEvent(new Event('cartChanged'));
   }, [cartItems]);
 
-  const addToCart = (item, qty = 1) =>
+  const addToCart = (item, qty = 1) => {
+    const increment = Math.max(1, Number(qty) || 1);
     setCartItems((prev) => {
-      const next = normalize(item, qty);
+      const next = normalize(item, increment);
       const idx = prev.findIndex((i) => String(i.id) === String(next.id));
       if (idx > -1) {
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], qty: (copy[idx].qty || 1) + qty };
+        copy[idx] = { ...copy[idx], qty: (Number(copy[idx].qty) || 1) + increment };
         return copy;
       }
       return [...prev, next];
     });
+  };
 
   const removeFromCart = (id) =>
     setCartItems((prev) => prev.filter((i) => String(i.id) !== String(id)));
+
+  const updateCartQuantity = (id, qty) =>
+    setCartItems((prev) => prev.map((item) =>
+      String(item.id) === String(id)
+        ? { ...item, qty: Math.max(1, Number(qty) || 1) }
+        : item
+    ));
 
   const clearCart = () => setCartItems([]);
 
@@ -65,7 +75,7 @@ export function CartProvider({ children }) {
 
   return (
     <CartContext.Provider
-      value={{ cartItems, addToCart, removeFromCart, clearCart, cartTotal, cartCount }}
+      value={{ cartItems, addToCart, removeFromCart, updateCartQuantity, clearCart, cartTotal, cartCount }}
     >
       {children}
     </CartContext.Provider>

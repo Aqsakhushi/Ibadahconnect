@@ -11,3 +11,73 @@ body {
   background-color: #FFFFFF; 
   color: #111111;
 }
+
+html {
+  scroll-behavior: smooth;
+}
+
+:where(input, textarea, select) {
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+:where(input, textarea, select):focus-visible {
+  outline: 2px solid rgba(15, 118, 110, 0.55);
+  outline-offset: 1px;
+}
+
+:where(button, [role='button']) {
+  transition: color 180ms ease, background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+button:not(:disabled):active,
+[role='button']:active {
+  transform: scale(0.985);
+}
+
+.ic-page-transition {
+  min-height: 100%;
+  animation: ic-page-enter 260ms ease-out both;
+}
+
+.ic-page-loader {
+  min-height: 40vh;
+  display: grid;
+  place-content: center;
+  color: #1b5e20;
+  font-size: 0.875rem;
+}
+
+.ic-page-loader::before {
+  content: '';
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: 0 auto 0.75rem;
+  border: 3px solid rgba(27, 94, 32, 0.18);
+  border-top-color: #1b5e20;
+  border-radius: 50%;
+  animation: ic-page-spin 700ms linear infinite;
+}
+
+@keyframes ic-page-enter {
+  from { opacity: 0.65; transform: translateY(7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes ic-page-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

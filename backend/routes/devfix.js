@@ -1,5 +1,6 @@
 const express = require('express');
 const User = require('../models/User');
+const requireAdmin = require('../middleware/requireAdmin');
 
 const router = express.Router();
 
@@ -25,40 +26,34 @@ router.get('/', (req, res) => {
   });
 });
 
-router.get('/performers', async (req, res) => {
+router.get('/performers', requireAdmin, async (req, res) => {
   try {
-    // 1) Sab performers ko fully eligible banao
+    // This helper may update legacy email flags, but never changes CNIC
+    // verification or Admin approval status.
     const perf = await User.updateMany(
       { role: 'Performer' },
-      { $set: { isEmailVerified: true, isVerified: true } }
+      { $set: { isEmailVerified: true } }
     );
 
-    // 2) CNIC: sirf Unverified ko Verified banao (Pending/Rejected ko touch nahi karta)
-    const cnic = await User.updateMany(
-      { role: 'Performer', cnicStatus: 'Unverified' },
-      { $set: { cnicStatus: 'Verified' } }
-    );
-
-    // 3) Baaki purane accounts ka email verification bhi unlock
+    // Unlock email verification for old demo accounts.
     const mails = await User.updateMany(
       { isEmailVerified: { $ne: true } },
       { $set: { isEmailVerified: true } }
     );
 
-    // 4) Final eligible performers ki list wapas bhejo
     const eligible = await User.find({
       role: 'Performer',
       isEmailVerified: true,
       isVerified: true,
+      cnicStatus: 'Verified',
     })
       .select('firstName lastName email city cnicStatus')
       .lean();
 
     return res.status(200).json({
       success: true,
-      message: 'Dev fix complete! All performers are now eligible for auto-assignment.',
+      message: 'Email flags updated. Only CNIC-verified and Admin-approved performers are eligible for assignment.',
       performersUpdated: perf.modifiedCount,
-      cnicSetToVerified: cnic.modifiedCount,
       emailsUnlocked: mails.modifiedCount,
       eligiblePerformers: eligible.map((p) => ({
         name: `${p.firstName} ${p.lastName}`,

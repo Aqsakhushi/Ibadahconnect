@@ -1,8 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const jwt = require('jsonwebtoken');
-const { JWT_SECRET } = require('../config/env');
 const Rule = require('../models/Rule');
+const requireAdmin = require('../middleware/requireAdmin');
 
 // Default rules — English version (aggregated by category for better UI parsing)
 const DEFAULT_RULES = `CONDUCT & INTEGRITY
@@ -41,25 +40,8 @@ router.get('/', async (req, res) => {
 });
 
 // ===== PUT: Rules update (Admin only — JWT + role check) =====
-router.put('/', async (req, res) => {
+router.put('/', requireAdmin, async (req, res) => {
   try {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-    if (!token) {
-      return res.status(401).json({ message: 'Login required — only Admin can update the rules.' });
-    }
-
-    let decoded;
-    try {
-      decoded = jwt.verify(token, JWT_SECRET);
-    } catch (e) {
-      return res.status(401).json({ message: 'Your session has expired. Please log in again.' });
-    }
-
-    if (decoded.role !== 'Admin') {
-      return res.status(403).json({ message: 'Only Admin can update the rules.' });
-    }
-
     const { title, content } = req.body;
     if (!content || !content.trim()) {
       return res.status(400).json({ message: 'Rules content cannot be empty.' });
@@ -77,7 +59,8 @@ router.put('/', async (req, res) => {
 
     res.json({ message: 'Rules updated successfully! All performers will now see the new rules. ✅', rule });
   } catch (err) {
-    res.status(500).json({ message: 'Server error', error: err.message });
+    console.error('[ADMIN RULE UPDATE ERROR]', err.message);
+    res.status(500).json({ message: 'Could not update performer rules.' });
   }
 });
 

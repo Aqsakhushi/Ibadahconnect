@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { lazy, Suspense, useState } from 'react';
 import './App.css';
 
@@ -6,6 +6,7 @@ import ScrollToTop from './components/ScrollToTop';
 import Navbar from './components/Navbar';
 import HeroSection from './components/HeroSection';
 import WhyChooseUs from './components/WhyChooseUs';
+import ScholarGuidance from './components/ScholarGuidance';
 import ServicesSection from './components/ServicesSection';
 import HowItWorks from './components/HowItWorks';
 import Testimonials from './components/Testimonials';
@@ -35,6 +36,9 @@ const AdminBookings = lazy(() => import('./pages/AdminBookings'));
 const AdminPerformers = lazy(() => import('./pages/AdminPerformers'));
 const AdminHistory = lazy(() => import('./pages/AdminHistory'));
 const AdminRules = lazy(() => import('./pages/AdminRules'));
+const AdminPayments = lazy(() => import('./pages/AdminPayments'));
+const AdminDonations = lazy(() => import('./pages/AdminDonations'));
+const AdminReports = lazy(() => import('./pages/AdminReports'));
 
 // Public & Sponsor Pages
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -91,7 +95,8 @@ function App() {
           }}
         />
 
-        <Suspense fallback={null}>
+        <RouteTransition>
+        <Suspense fallback={<div className="ic-page-loader" role="status">Loading page…</div>}>
         <Routes>
           {/* =========================
               FULL-PAGE AUTH
@@ -111,6 +116,9 @@ function App() {
             <Route path="packages" element={<AdminPackages />} />
             <Route path="bookings" element={<AdminBookings />} />
             <Route path="performers" element={<AdminPerformers />} />
+            <Route path="payments" element={<AdminPayments />} />
+            <Route path="donations" element={<AdminDonations />} />
+            <Route path="reports" element={<AdminReports />} />
             <Route path="history" element={<AdminHistory />} />
             <Route path="rules" element={<AdminRules />} />
           </Route>
@@ -151,8 +159,9 @@ function App() {
                       path="/"
                       element={
                         <>
-                          <HeroSection openAuthModal={goToLogin} />
+                          <HeroSection />
                           <WhyChooseUs />
+                          <ScholarGuidance />
                           <ServicesSection />
                           <HowItWorks />
                           <Testimonials />
@@ -191,7 +200,7 @@ function App() {
                     <Route path="/personal-info" element={<RequireRole roles={['Sponsor']}><ProfilePage /></RequireRole>} />
 
                     <Route path="/bookings" element={<RequireRole roles={['Sponsor']}><MyBookings /></RequireRole>} />
-                    <Route path="/notifications" element={<RequireRole roles={['Sponsor']}><Notifications /></RequireRole>} />
+                    <Route path="/notifications" element={<RequireRole><Notifications /></RequireRole>} />
                     <Route path="/donations" element={<RequireRole roles={['Sponsor']}><Donations /></RequireRole>} />
 
                     {/* CART */}
@@ -210,6 +219,8 @@ function App() {
                     {/* PERFORMER PUBLIC PROFILE */}
                     <Route path="/performer/:id" element={<PerformerProfile />} />
 
+                    <Route path="*" element={<Navigate to="/services" replace />} />
+
                   </Routes>
                 </div>
 
@@ -226,9 +237,15 @@ function App() {
 
         </Routes>
         </Suspense>
+        </RouteTransition>
       </BrowserRouter>
     </CartProvider>
   );
+}
+
+function RouteTransition({ children }) {
+  const { pathname } = useLocation();
+  return <div key={pathname} className="ic-page-transition">{children}</div>;
 }
 
 export default App;

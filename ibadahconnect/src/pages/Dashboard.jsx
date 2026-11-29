@@ -2,9 +2,12 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import {
   FaHeart, FaRegHeart, FaSearch, FaFire, FaKaaba,
-  FaArrowRight, FaFolderOpen
+  FaArrowRight, FaFolderOpen, FaWhatsapp
 } from 'react-icons/fa';
 import API from '../api';
+import DashboardAIChat from '../components/DashboardAIChat';
+
+const WHATSAPP_SUPPORT_URL = 'https://wa.me/923390138178?text=Assalamu%20alaikum%2C%20I%20need%20help%20with%20IbadahConnect.';
 
 // ---------------- Filter chips ----------------
 const FILTERS = [
@@ -152,6 +155,19 @@ const Dashboard = ({ openAuthModal }) => {
               className="w-full bg-white/[0.06] border border-white/15 rounded-full pl-11 pr-4 py-3 text-sm text-white placeholder-white/40 outline-none focus:border-accent/60 focus:bg-white/10 transition-all"
             />
           </div>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
+          <a
+            href={WHATSAPP_SUPPORT_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 rounded-full bg-[#25D366] px-4 py-2.5 text-sm font-bold text-[#073B22] transition hover:brightness-105"
+          >
+            <FaWhatsapp className="text-lg" />
+            WhatsApp support
+          </a>
+          <DashboardAIChat />
         </div>
 
         {/* Filter chips row */}

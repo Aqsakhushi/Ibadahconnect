@@ -124,6 +124,8 @@ export default function LoginPage() {
   const [showPass, setShowPass] = useState(false);
   const [remember, setRemember] = useState(!!localStorage.getItem("ic_remember_email"));
   const [loading, setLoading] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
 
   useEffect(() => {
     if (sessionStorage.getItem('authExpiredMessage')) {
@@ -135,7 +137,7 @@ export default function LoginPage() {
     const user = getCurrentUser();
     if (token && isTokenExpired(token)) clearAuth();
     else if (token && user) {
-      const role = String(user.role || '').toLowerCase();
+      const role = String(user.role || '').trim().toLowerCase();
       navigate(role === 'admin' ? '/admin' : role === 'performer' ? '/performer-dashboard' : '/dashboard', { replace: true });
     }
   }, [navigate]);
@@ -148,8 +150,13 @@ export default function LoginPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (loading) return;
-    if (!email.trim() || !password) {
-      toast.error("Please enter your email and password.");
+    const errors = {};
+    if (!email.trim()) errors.email = 'Email is required.';
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errors.email = 'Enter a valid email address.';
+    if (!password) errors.password = 'Password is required.';
+    setFieldErrors(errors);
+    setSubmitError('');
+    if (Object.keys(errors).length) {
       return;
     }
     setLoading(true);
@@ -168,7 +175,7 @@ export default function LoginPage() {
       if (requestedPath) sessionStorage.removeItem('postLoginRedirect');
       const params = new URLSearchParams(window.location.search);
       const next = params.get("next");
-      const role = String(shaped.role).toLowerCase();
+      const role = String(shaped.role).trim().toLowerCase();
       const canReturn = (path) => {
         if (!path || !path.startsWith('/') || path.startsWith('//')) return false;
         if (path.startsWith('/admin')) return role === 'admin';
@@ -183,7 +190,9 @@ export default function LoginPage() {
         navigate(dest, { replace: true });
       }, 800);
     } catch (err) {
-      toast.error(err.response?.data?.message || "Server not reachable. Please make sure the backend is running.");
+      const message = err.response?.data?.message || "Unable to sign in. Check your connection and try again.";
+      setSubmitError(message);
+      toast.error(message);
       setLoading(false);
     }
   };
@@ -310,29 +319,45 @@ export default function LoginPage() {
               <h2 className="ic-serif text-3xl font-bold text-emerald-950">Welcome Back</h2>
               <p className="mt-2 text-sm text-emerald-900/60">Login to manage your Ibadah requests.</p>
 
-              <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+              <form onSubmit={handleSubmit} noValidate className="mt-8 space-y-5">
+                {submitError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p>}
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-emerald-900/70">Email</label>
+                  <label htmlFor="login-email" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-emerald-900/70">Email</label>
                   <input
+                    id="login-email"
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setFieldErrors((current) => ({ ...current, email: '' }));
+                      setSubmitError('');
+                    }}
+                    autoComplete="email"
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    aria-describedby={fieldErrors.email ? 'login-email-error' : undefined}
                     placeholder="you@example.com"
                     className={inputCls}
-                    required
                   />
+                  {fieldErrors.email && <p id="login-email-error" className="mt-1 text-xs text-red-700">{fieldErrors.email}</p>}
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-emerald-900/70">Password</label>
+                  <label htmlFor="login-password" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-emerald-900/70">Password</label>
                   <div className="relative">
                     <input
+                      id="login-password"
                       type={showPass ? "text" : "password"}
                       value={password}
-                      onChange={(e) => setPassword(e.target.value)}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        setFieldErrors((current) => ({ ...current, password: '' }));
+                        setSubmitError('');
+                      }}
+                      autoComplete="current-password"
+                      aria-invalid={Boolean(fieldErrors.password)}
+                      aria-describedby={fieldErrors.password ? 'login-password-error' : undefined}
                       placeholder="Enter your password"
                       className={`${inputCls} pr-11`}
-                      required
                     />
                     <button
                       type="button"
@@ -343,6 +368,7 @@ export default function LoginPage() {
                       {showPass ? EYE_OFF : EYE}
                     </button>
                   </div>
+                  {fieldErrors.password && <p id="login-password-error" className="mt-1 text-xs text-red-700">{fieldErrors.password}</p>}
                 </div>
 
                 <div className="flex items-center justify-between">

@@ -8,7 +8,7 @@ const MYLIST_EVENT = 'ibadahconnect:mylist-changed';
 const CART_EVENT = 'ibadahconnect:cart-changed';
 
 const MYLIST_KEY = 'ibadahconnect_mylist';
-const CART_KEY = 'ibadahconnect_cart';
+const CART_KEY = 'cart';
 
 function readStore(key) {
   try {
@@ -25,18 +25,31 @@ function readMyList() {
 }
 
 function readCart() {
-  return readStore(CART_KEY);
+  const primary = readStore(CART_KEY);
+  if (primary.length > 0) return primary;
+  const legacy = readStore('ibadahconnect_cart');
+  if (legacy.length > 0) {
+    try { localStorage.setItem(CART_KEY, JSON.stringify(legacy)); } catch (err) { /* ignore */ }
+  }
+  return legacy;
 }
 
 const pkgId = (p) => String((p && (p._id || p.id)) || '');
 
 function snapshotOf(p) {
+  const id = pkgId(p);
+  const title = (p && p.title) || 'Untitled Package';
+  const image = (p && (p.image || p.img || p.imageUrl || p.thumbnail)) || '';
   return {
-    _id: pkgId(p),
-    title: (p && p.title) || 'Untitled Package',
+    id,
+    _id: id,
+    title,
+    name: title,
     price: p && p.price != null ? p.price : 0,
-    image: (p && (p.image || p.img || p.imageUrl || p.thumbnail)) || '',
+    image,
+    img: image,
     category: (p && (p.category || p.categoryName)) || '',
+    desc: (p && (p.desc || p.description || p.shortDescription)) || '',
   };
 }
 
@@ -79,6 +92,7 @@ function addToCartStorage(pkg, qty) {
     /* storage full or blocked - in-memory only */
   }
   window.dispatchEvent(new CustomEvent(CART_EVENT));
+  window.dispatchEvent(new Event('cartChanged'));
   return cart;
 }
 

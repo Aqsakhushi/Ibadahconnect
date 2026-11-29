@@ -38,6 +38,9 @@ const nodemailer = require('nodemailer');
 const Order = require('../models/Order');
 const { JWT_SECRET } = require('../config/env');
 const { generateForCompletedOrder } = require('../services/certificates');
+const requireAdmin = require('../middleware/requireAdmin');
+const requireSponsor = require('../middleware/requireSponsor');
+const requireVerifiedPerformer = require('../middleware/requireVerifiedPerformer');
 
 const router = express.Router();
 
@@ -383,12 +386,17 @@ function pageShell(title, bodyHtml) {
 async function loadPerformers(excludeIds = []) {
   const baseQuery = { _id: { $nin: excludeIds } };
   try {
-    const Performer = getModel('../models/Performer', 'Performer');
-    if (Performer) return await Performer.find(baseQuery).lean();
-  } catch (e) { /* fall through to User-based performers */ }
-  try {
     const User = getModel('../models/User', 'User');
-    if (User) return await User.find({ ...baseQuery, role: 'Performer' }).lean();
+    if (User) {
+      return await User.find({
+        ...baseQuery,
+        role: 'Performer',
+        cnicStatus: 'Verified',
+        isVerified: true,
+        performerStatus: { $nin: ['Pending', 'Rejected', 'Suspended'] },
+        availability: { $ne: false },
+      }).lean();
+    }
   } catch (e) { /* no performers available */ }
   return [];
 }
@@ -457,9 +465,8 @@ async function assignPerformer(order, excludeIds = [], opts = {}) {
       });
       if (doneToday >= 1) continue;
 
-      // Scoring: verified identity +50, same city +20
-      let score = 0;
-      if (p.cnicStatus === 'Verified' || p.isVerified === true) score += 50;
+      // Only CNIC-verified and Admin-approved performers are eligible here.
+      let score = 50;
       if (order.city && p.city && String(p.city).toLowerCase() === String(order.city).toLowerCase()) score += 20;
 
       if (score > bestScore) {
@@ -596,36 +603,36 @@ function sendVerificationEmail(order) {
    { userId, billing:{...}, items:[{ packageId, qty }],
      hadiyah, paymentMethod }
    ------------------------------------------------------------ */
-router.post('/', async (req, res) => {
+router.post('/', requireSponsor, async (req, res) => {
   try {
     const b = req.body || {};
     const billing = b.billing && typeof b.billing === 'object' ? b.billing : {};
 
     /* ---------- 1) Resolve the sponsor (owner) of this order ---------- */
-    let sponsor = req.user || null;
-    if (sponsor) {
-      console.log('[CHECKOUT] Sponsor resolved from token:', sponsor._id.toString());
-    } else if (b.userId && isValidObjectId(b.userId)) {
-      const User = getModel('../models/User', 'User');
-      if (User) sponsor = await User.findById(b.userId);
-      if (sponsor) console.log('[CHECKOUT] Sponsor resolved from body.userId:', b.userId);
+    const sponsor = req.user;
+
+    const fullName = String(billing.fullName || '').trim();
+    const phone = String(billing.phone || '').trim();
+    const phoneDigits = phone.replace(/\D/g, '');
+    const address = String(billing.address || '').trim();
+    const country = String(billing.country || '').trim();
+    const city = String(billing.city || '').trim();
+    const notes = String(billing.notes || b.notes || '').trim();
+    if (fullName.length < 2 || fullName.length > 100) {
+      return res.status(400).json({ message: 'Full name must be between 2 and 100 characters.' });
     }
-    if (!sponsor) {
-      const fallbackEmail = b.contactEmail || b.email || billing.contactEmail || billing.email || '';
-      if (fallbackEmail) {
-        const User = getModel('../models/User', 'User');
-        if (User) sponsor = await User.findOne({ email: String(fallbackEmail).toLowerCase().trim() });
-        if (sponsor) console.log('[CHECKOUT] Sponsor resolved from email:', fallbackEmail);
-      }
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      return res.status(400).json({ message: 'Phone number must contain 10–15 digits.' });
     }
-    if (!sponsor) {
-      return res.status(401).json({ message: 'Please log in before placing an order.' });
+    if (address.length < 5 || address.length > 300) {
+      return res.status(400).json({ message: 'Address must be between 5 and 300 characters.' });
+    }
+    if (country.length > 100 || city.length > 100 || notes.length > 1000) {
+      return res.status(400).json({ message: 'Country, city, or order notes exceed the allowed length.' });
     }
 
     /* ---------- 2) Resolve the contact email for verification ---------- */
-    const contactEmail = String(
-      b.contactEmail || b.email || billing.contactEmail || billing.email || sponsor.email || ''
-    )
+    const contactEmail = String(billing.email || sponsor.email || '')
       .toLowerCase()
       .trim();
 
@@ -646,6 +653,9 @@ router.post('/', async (req, res) => {
         .status(400)
         .json({ message: 'Your cart is empty. Please add a package before checking out.' });
     }
+    if (rawItems.length > 100) {
+      return res.status(400).json({ message: 'An order can contain no more than 100 service lines.' });
+    }
 
     /* ---------- 4) Resolve each item's title & price ----------
        The frontend sends only { packageId, qty } — titles and
@@ -663,7 +673,11 @@ router.post('/', async (req, res) => {
 
     for (const entry of rawItems) {
       const it = entry || {};
-      const qty = Math.max(1, parseInt(it.qty || it.quantity || it.count || 1, 10) || 1);
+      const rawQty = it.qty ?? it.quantity ?? it.count ?? 1;
+      const qty = Number(rawQty);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) {
+        return res.status(400).json({ message: 'Each cart quantity must be a whole number between 1 and 99.' });
+      }
       const pkgId = it.packageId || it.id || it._id || it.package || it.productId || null;
 
       let title = it.title || it.name || it.packageTitle || null;
@@ -692,7 +706,7 @@ router.post('/', async (req, res) => {
       }
 
       const cleanPrice = Number(String(price).replace(/[^0-9.]/g, ''));
-      if (!Number.isFinite(cleanPrice) || cleanPrice < 0) {
+      if (!Number.isFinite(cleanPrice) || cleanPrice <= 0) {
         return res.status(400).json({
           message: 'A package in your cart has an invalid price. Please refresh and try again.',
         });
@@ -703,7 +717,10 @@ router.post('/', async (req, res) => {
       typeSet.add(normalizeType(type));
     }
 
-    const hadiyah = Number(b.hadiyah) || 0;
+    const hadiyah = Number(b.hadiyah ?? 0);
+    if (![0, 38000, 45000, 65000].includes(hadiyah)) {
+      return res.status(400).json({ message: 'Select a valid Hadiyah amount.' });
+    }
     totalPrice += hadiyah;
     const packageTitle = lineTitles.join(', ');
     const serviceType = [...typeSet].join(' + ') || 'Umrah';
@@ -715,14 +732,19 @@ router.post('/', async (req, res) => {
     /* ---------- 5) Persist the order ---------- */
     // The Order model has no separate address/phone fields yet,
     // so the billing details are preserved inside `notes`.
-    let notesText = String(billing.notes || b.notes || '').trim();
+    let notesText = notes;
     const contactParts = [];
-    if (billing.fullName) contactParts.push(`Contact: ${billing.fullName}`);
+    if (fullName) contactParts.push(`Contact: ${fullName}`);
     if (billing.phone) contactParts.push(`Phone: ${billing.phone}`);
-    if (billing.address) contactParts.push(`Address: ${billing.address}`);
-    if (billing.country) contactParts.push(`Country: ${billing.country}`);
+    if (address) contactParts.push(`Address: ${address}`);
+    if (country) contactParts.push(`Country: ${country}`);
     if (contactParts.length) {
       notesText = [notesText, contactParts.join(' | ')].filter(Boolean).join(' — ');
+    }
+
+    const paymentMethod = String(b.paymentMethod || 'JazzCash').trim();
+    if (!['Bank Transfer', 'JazzCash'].includes(paymentMethod)) {
+      return res.status(400).json({ message: 'Select a supported payment method.' });
     }
 
     const order = await Order.create({
@@ -731,9 +753,9 @@ router.post('/', async (req, res) => {
       packageTitle,
       price: Math.round(totalPrice * 100) / 100,
       hadiyah,
-      city: String(billing.city || b.city || '').trim(),
+      city: city || String(b.city || '').trim(),
       notes: notesText,
-      paymentMethod: b.paymentMethod || 'JazzCash',
+      paymentMethod,
       contactEmail,
       isEmailVerified: false,
       milestones: DEFAULT_MILESTONES(),
@@ -762,22 +784,10 @@ router.post('/', async (req, res) => {
    POST /create — LEGACY checkout endpoint (kept for any older
    page that still posts here). Same verification flow applies.
    ------------------------------------------------------------ */
-router.post('/create', async (req, res) => {
+router.post('/create', requireSponsor, async (req, res) => {
   try {
     const b = req.body || {};
-
-    let sponsor = req.user || null;
-    if (!sponsor && b.sponsor && isValidObjectId(b.sponsor)) {
-      const User = getModel('../models/User', 'User');
-      if (User) sponsor = await User.findById(b.sponsor);
-    }
-    if (!sponsor && b.userId && isValidObjectId(b.userId)) {
-      const User = getModel('../models/User', 'User');
-      if (User) sponsor = await User.findById(b.userId);
-    }
-    if (!sponsor) {
-      return res.status(401).json({ message: 'Please log in before placing an order.' });
-    }
+    const sponsor = req.user;
 
     const contactEmail = String(b.contactEmail || b.email || sponsor.email || '')
       .toLowerCase()
@@ -788,15 +798,52 @@ router.post('/create', async (req, res) => {
         .json({ message: 'A valid contact email is required to send your verification link.' });
     }
 
-    const hadiyah = Number(b.hadiyah) || 0;
-    const price = Number(String(b.price != null ? b.price : 0).replace(/[^0-9.]/g, '')) || 0;
-    const packageTitle = String(b.packageTitle || b.title || 'Ibadah Order').trim();
+    const hadiyah = Number(b.hadiyah ?? 0);
+    if (![0, 38000, 45000, 65000].includes(hadiyah)) {
+      return res.status(400).json({ message: 'Select a valid Hadiyah amount.' });
+    }
+    const Package = getModel('../models/Package', 'Package');
+    const packageId = String(b.packageId || b.package || '').trim();
+    const packageTitleInput = String(b.packageTitle || b.title || '').trim();
+    let pkg = null;
+    if (Package && packageId && isValidObjectId(packageId)) {
+      pkg = await Package.findById(packageId).lean();
+    } else if (Package && packageId) {
+      pkg = await Package.findOne({ $or: [{ packageId }, { slug: packageId }] }).lean();
+    } else if (Package && packageTitleInput) {
+      const escapedTitle = packageTitleInput.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      pkg = await Package.findOne({ title: new RegExp(`^${escapedTitle}$`, 'i') }).lean();
+    }
+    if (!pkg || !Number.isFinite(Number(pkg.price)) || Number(pkg.price) <= 0) {
+      return res.status(400).json({ message: 'Select an existing service from the catalog before booking.' });
+    }
+    const quantity = Number(b.qty || 1);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+      return res.status(400).json({ message: 'Quantity must be a whole number between 1 and 99.' });
+    }
+    const price = Number(pkg.price) * quantity;
+    const packageTitle = String(pkg.title || pkg.name || '').trim();
+    const recipientName = String(b.recipientName || '').trim();
+    const recipientRelation = String(b.recipientRelation || '').trim();
+    if (recipientName.length < 2 || recipientName.length > 100) {
+      return res.status(400).json({ message: 'Recipient name must be between 2 and 100 characters.' });
+    }
+    if (recipientRelation.length < 2 || recipientRelation.length > 100) {
+      return res.status(400).json({ message: 'Relation must be between 2 and 100 characters.' });
+    }
     const reqAddr = b.requestorAddress && typeof b.requestorAddress === 'object' ? b.requestorAddress : {};
+    const requestorPhone = String(b.requestorPhone || '').trim();
+    if (requestorPhone && (requestorPhone.replace(/\D/g, '').length < 10 || requestorPhone.replace(/\D/g, '').length > 15)) {
+      return res.status(400).json({ message: 'Requestor phone must contain 10–15 digits.' });
+    }
 
     // Preserve legacy recipient/contact details inside notes
     let notesText = String(b.notes || '').trim();
+    if (notesText.length > 1000) return res.status(400).json({ message: 'Order notes must be 1,000 characters or fewer.' });
     const legacyParts = [];
-    if (b.requestorPhone) legacyParts.push(`Phone: ${b.requestorPhone}`);
+    if (recipientName) legacyParts.push(`Recipient: ${recipientName}`);
+    if (recipientRelation) legacyParts.push(`Relation: ${recipientRelation}`);
+    if (requestorPhone) legacyParts.push(`Phone: ${requestorPhone}`);
     if (reqAddr.street) legacyParts.push(`Address: ${reqAddr.street}`);
     if (reqAddr.city) legacyParts.push(`City: ${reqAddr.city}`);
     if (reqAddr.country) legacyParts.push(`Country: ${reqAddr.country}`);
@@ -806,7 +853,7 @@ router.post('/create', async (req, res) => {
 
     const order = await Order.create({
       sponsor: sponsor._id,
-      serviceType: b.serviceType || 'Umrah',
+      serviceType: pkg.category || pkg.type || 'Umrah',
       packageTitle,
       price: Math.round((price + hadiyah) * 100) / 100,
       hadiyah,
@@ -930,7 +977,7 @@ router.get('/mine', async (req, res) => {
 /* ------------------------------------------------------------
    GET /all — all orders (Admin + Performer portal) + sweeps
    ------------------------------------------------------------ */
-router.get('/all', async (req, res) => {
+router.get('/all', requireAdmin, async (req, res) => {
   try {
     // Fire & forget sweeps — fully guarded, never throw
     releaseStaleTasks()
@@ -1056,13 +1103,28 @@ router.get('/performer-stats/:performerId', async (req, res) => {
    PUT /update-milestone/:orderId — performer marks a milestone
    complete with proof (photo URL + GPS + OCR result)
    ------------------------------------------------------------ */
-router.put('/update-milestone/:orderId', async (req, res) => {
+router.put('/update-milestone/:orderId', requireVerifiedPerformer, async (req, res) => {
   try {
     const { milestoneIndex, proofUrl, proofLocation, proofOcr } = req.body || {};
     const order = await resolveOrderQuery(req.params.orderId);
     if (!order) return res.status(404).json({ message: 'Order not found!' });
 
+    const userId = String((req.user && (req.user._id || req.user.id || req.user.userId)) || '');
+    const assignedPerformer = order.performer && order.performer._id
+      ? String(order.performer._id)
+      : String(order.performer || order.performerId || '');
+    if (!userId) return res.status(401).json({ message: 'Authentication required.' });
+    if (assignedPerformer !== userId) {
+      return res.status(403).json({ message: 'You are not assigned to this order.' });
+    }
+    if (order.status === 'Completed') {
+      return res.status(409).json({ message: 'This order is already completed.' });
+    }
+
     const idx = Number(milestoneIndex);
+    if (!Number.isInteger(idx) || idx < 0 || !Array.isArray(order.milestones) || !order.milestones[idx]) {
+      return res.status(400).json({ message: 'A valid milestone index is required.' });
+    }
     let siteName = '';
     if (Array.isArray(order.milestones) && order.milestones[idx]) {
       const ms = order.milestones[idx];
@@ -1142,7 +1204,7 @@ router.put('/update-milestone/:orderId', async (req, res) => {
 /* ------------------------------------------------------------
    PUT /assign/:orderId — LEGACY admin manual assignment
    ------------------------------------------------------------ */
-router.put('/assign/:orderId', async (req, res) => {
+router.put('/assign/:orderId', requireAdmin, async (req, res) => {
   try {
     const { performerId } = req.body || {};
     const order = await resolveOrderQuery(req.params.orderId);
@@ -1156,13 +1218,16 @@ router.put('/assign/:orderId', async (req, res) => {
     }
 
     // Performer can live in a Performer collection or the User collection
-    let performer = null;
-    const Performer = getModel('../models/Performer', 'Performer');
-    if (Performer) performer = await Performer.findById(performerId).lean();
-    if (!performer) {
-      const User = getModel('../models/User', 'User');
-      if (User) performer = await User.findById(performerId).lean();
-    }
+    const User = getModel('../models/User', 'User');
+    const performer = User
+      ? await User.findOne({
+        _id: performerId,
+        role: 'Performer',
+        cnicStatus: 'Verified',
+        isVerified: true,
+        performerStatus: { $nin: ['Pending', 'Rejected', 'Suspended'] },
+      }).lean()
+      : null;
     if (!performer) return res.status(404).json({ message: 'Performer not found.' });
 
     await applyAssignment(order, performer);
@@ -1180,16 +1245,21 @@ router.put('/assign/:orderId', async (req, res) => {
 /* ------------------------------------------------------------
    PUT /accept-task/:orderId — performer accepts/starts a task
    ------------------------------------------------------------ */
-router.put('/accept-task/:orderId', async (req, res) => {
+router.put('/accept-task/:orderId', requireVerifiedPerformer, async (req, res) => {
   try {
     const { performerId } = req.body || {};
     const order = await resolveOrderQuery(req.params.orderId);
     if (!order) return res.status(404).json({ message: 'Order not found!' });
     if (!performerId) return res.status(400).json({ message: 'performerId is required.' });
 
+    const userId = String((req.user && (req.user._id || req.user.id || req.user.userId)) || '');
+    if (!userId || String(performerId) !== userId) {
+      return res.status(403).json({ message: 'Only the signed-in performer can start a task as themselves.' });
+    }
+
     const currentPerformer = order.performer && order.performer._id
       ? String(order.performer._id)
-      : String(order.performer || '');
+      : String(order.performer || order.performerId || '');
     if (currentPerformer && currentPerformer !== String(performerId)) {
       return res.status(400).json({ message: 'This task is assigned to another performer.' });
     }
@@ -1223,10 +1293,16 @@ router.put('/accept-task/:orderId', async (req, res) => {
 /* ------------------------------------------------------------
    PUT /:id/location — performer GPS ping + auto verification
    ------------------------------------------------------------ */
-router.put('/:id/location', async (req, res) => {
+router.put('/:id/location', requireVerifiedPerformer, async (req, res) => {
   try {
     const order = await resolveOrderQuery(req.params.id);
     if (!order) return res.status(404).json({ message: 'Order not found.' });
+    const assignedPerformer = order.performer && order.performer._id
+      ? String(order.performer._id)
+      : String(order.performer || order.performerId || '');
+    if (assignedPerformer !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Only the assigned performer can share live location.' });
+    }
 
     const lat = Number(req.body && req.body.lat);
     const lng = Number(req.body && req.body.lng);

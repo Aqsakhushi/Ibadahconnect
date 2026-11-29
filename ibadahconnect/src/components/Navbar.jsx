@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import BrandLogo from './BrandLogo';
 import API from '../api';
 import { getCurrentUser, logout } from '../utils/auth';
+import toast from 'react-hot-toast';
 
 const NAV_LINKS = [
   { to: '/', label: 'Home' },
@@ -111,7 +112,10 @@ const CloseIcon = () => (
 
 const getRoleLinks = (role) => {
   if (role === 'Admin') {
-    return [{ to: '/admin/cnic', label: 'CNIC Requests', Icon: ShieldIcon }];
+    return [
+      { to: '/admin', label: 'Admin Dashboard', Icon: GridIcon },
+      { to: '/admin/cnic', label: 'CNIC Requests', Icon: ShieldIcon },
+    ];
   }
   if (role === 'Performer') {
     return [{ to: '/cnic-verify', label: 'Verify CNIC', Icon: ShieldIcon }];
@@ -125,6 +129,8 @@ const Navbar = ({ openModal }) => {
   const user = getCurrentUser();
   const navigate = useNavigate();
   const location = useLocation();
+  const isLoggedIn = Boolean(user);
+  const userId = user?.id;
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -136,7 +142,13 @@ const Navbar = ({ openModal }) => {
   const [notificationOpen, setNotificationOpen] = useState(false);
   const notificationRef = useRef(null);
 
-  const role = user?.role || 'Sponsor';
+  const rawRole = String(user?.role || 'Sponsor').trim().toLowerCase();
+  const role = rawRole === 'admin' ? 'Admin' : rawRole === 'performer' ? 'Performer' : 'Sponsor';
+  const dashboardPath = role === 'Admin' ? '/admin' : role === 'Performer' ? '/performer-dashboard' : '/dashboard';
+  const dashboardAction = role === 'Admin' ? 'Admin Panel' : role === 'Performer' ? 'Performer Dashboard' : 'Book Now';
+  const profilePath = role === 'Admin' ? '/admin' : role === 'Performer' ? '/settings' : '/profile';
+  const personalInfoPath = role === 'Admin' ? '/admin/users' : role === 'Performer' ? '/settings' : '/personal-info';
+  const personalInfoLabel = role === 'Admin' ? 'Manage Users' : role === 'Performer' ? 'Account Settings' : 'Personal Information';
   const roleLinks = getRoleLinks(role);
   const initial = user?.firstName ? user.firstName[0].toUpperCase() : 'U';
 
@@ -148,7 +160,7 @@ const Navbar = ({ openModal }) => {
   };
 
   useEffect(() => {
-    if (!user || role !== 'Sponsor') {
+    if (!isLoggedIn || role !== 'Sponsor') {
       setNotifications([]);
       return undefined;
     }
@@ -158,6 +170,71 @@ const Navbar = ({ openModal }) => {
         const { data } = await API.get('/orders/mine');
         const orders = Array.isArray(data) ? data : data.orders || [];
         const items = [];
+        const seenStarts = (() => {
+          try {
+            const saved = JSON.parse(localStorage.getItem('ic_live_location_notified') || '[]');
+            return Array.isArray(saved) ? saved : [];
+          } catch {
+            return [];
+          }
+        })();
+        const liveOrders = orders.filter((order) =>
+          ['Assigned', 'In Progress'].includes(order.status) &&
+          (order.performer || order.performerId) &&
+          (order._id || order.id)
+        );
+        const liveResults = await Promise.all(liveOrders.map(async (order) => {
+          try {
+            const { data: liveData } = await API.get(`/live/${encodeURIComponent(order._id || order.id)}`);
+            if (!liveData?.live || !Number.isFinite(Number(liveData.lat)) || !Number.isFinite(Number(liveData.lng))) return null;
+            const code = order.trackingCode || order.orderCode || order._id;
+            const startedAt = liveData.startedAt || liveData.updatedAt || '';
+            const id = `${order._id}-live-${startedAt || 'started'}`;
+            const to = `/track?code=${encodeURIComponent(code)}&view=location`;
+            return { id, order, code, startedAt, to };
+          } catch {
+            return null;
+          }
+        }));
+        liveResults.filter(Boolean).forEach(({ id, order, code, startedAt, to }) => {
+          items.push({
+            id,
+            title: 'Performer started live location',
+            body: `Your performer is sharing live GPS for order ${code}. Tap to view the location.`,
+            time: startedAt || order.updatedAt || order.createdAt,
+            to,
+            actionLabel: 'Tap to view location',
+          });
+          if (!seenStarts.includes(id)) {
+            seenStarts.push(id);
+            if ('Notification' in window && Notification.permission === 'granted') {
+              const notice = new Notification('Performer started live location', {
+                body: `Tap to view live GPS for order ${code}.`,
+              });
+              notice.onclick = () => {
+                window.focus();
+                navigate(to);
+                notice.close();
+              };
+            }
+            toast.custom((t) => (
+              <div className="flex items-center gap-3 rounded-xl border border-emerald-100 bg-white px-4 py-3 shadow-xl">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-600 animate-pulse" />
+                <span className="min-w-0 flex-1 text-sm font-semibold text-gray-800">Your performer is sharing location.</span>
+                <button
+                  type="button"
+                  onClick={() => { navigate(to); toast.dismiss(t.id); }}
+                  className="shrink-0 rounded-full bg-emerald-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-900"
+                >
+                  View location
+                </button>
+              </div>
+            ), { duration: 9000 });
+          }
+        });
+        if (liveResults.some(Boolean)) {
+          try { localStorage.setItem('ic_live_location_notified', JSON.stringify(seenStarts.slice(-50))); } catch { /* notification display still works */ }
+        }
         orders.forEach((order) => {
           const code = order.orderCode || order._id;
           const who = order.name || order.beneficiaryName || 'your loved one';
@@ -181,13 +258,13 @@ const Navbar = ({ openModal }) => {
     refreshNotifications();
     const timer = setInterval(refreshNotifications, 30000);
     return () => { alive = false; clearInterval(timer); };
-  }, [role, user?.id]);
+  }, [isLoggedIn, navigate, role, userId]);
 
   // Cart count (localStorage) — cart badalne pe navbar badge khud update
   const refreshCart = () => {
     try {
       const c = JSON.parse(localStorage.getItem('cart')) || [];
-      setCartCount(Array.isArray(c) ? c.length : 0);
+      setCartCount(Array.isArray(c) ? c.reduce((sum, item) => sum + Math.max(1, Number(item.qty) || 1), 0) : 0);
     } catch (e) { setCartCount(0); }
   };
   useEffect(() => {
@@ -295,8 +372,8 @@ const Navbar = ({ openModal }) => {
           {user ? (
             <>
               {/* Book Now — gold CTA */}
-              <Link to="/dashboard" className="hidden xl:inline-flex items-center bg-[#D4AF37] text-[#1B5E20] font-bold px-5 py-2.5 rounded-full text-sm ring-1 ring-[#D4AF37]/60 hover:bg-[#1B5E20] hover:text-white hover:shadow-lg hover:shadow-[#D4AF37]/40 hover:scale-[1.03] transition-all duration-300">
-                Book Now
+              <Link to={dashboardPath} className="hidden xl:inline-flex items-center bg-[#D4AF37] text-[#1B5E20] font-bold px-5 py-2.5 rounded-full text-sm ring-1 ring-[#D4AF37]/60 hover:bg-[#1B5E20] hover:text-white hover:shadow-lg hover:shadow-[#D4AF37]/40 hover:scale-[1.03] transition-all duration-300">
+                {dashboardAction}
               </Link>
 
               {cartBtn}
@@ -342,12 +419,15 @@ const Navbar = ({ openModal }) => {
                         {notifications.slice(0, 6).map((notification) => (
                           <Link
                             key={notification.id}
-                            to="/notifications"
+                            to={notification.to || '/notifications'}
                             onClick={() => setNotificationOpen(false)}
                             className="block px-5 py-4 hover:bg-gray-50 transition-colors"
                           >
                             <p className="text-sm font-bold text-gray-900">{notification.title}</p>
                             <p className="text-xs text-gray-500 mt-1 leading-relaxed">{notification.body}</p>
+                            {notification.actionLabel && (
+                              <p className="text-[11px] font-bold text-emerald-700 mt-2">{notification.actionLabel} →</p>
+                            )}
                           </Link>
                         ))}
                       </div>
@@ -386,8 +466,8 @@ const Navbar = ({ openModal }) => {
 
                     {/* v8.2: scrollable menu — chhoti screen par bhi poori list scroll se accessible */}
                     <div className="py-1.5 overflow-y-auto">
-                    <Link to="/dashboard" onClick={() => setMenuOpen(false)} className={itemCls}>
-                      <GridIcon /> Dashboard
+                    <Link to={dashboardPath} onClick={() => setMenuOpen(false)} className={itemCls}>
+                      <GridIcon /> {dashboardAction}
                     </Link>
                     <Link to="/track" onClick={() => setMenuOpen(false)} className={itemCls}>
                       <BoxIcon /> My Orders
@@ -416,11 +496,11 @@ const Navbar = ({ openModal }) => {
 
                     {/* account */}
                     <p className={sectionLbl}>Account</p>
-                    <Link to="/profile" onClick={() => setMenuOpen(false)} className={itemCls}>
+                    <Link to={profilePath} onClick={() => setMenuOpen(false)} className={itemCls}>
                       <UserIcon /> My Profile
                     </Link>
-                    <Link to="/personal-info" onClick={() => setMenuOpen(false)} className={itemCls}>
-                      <DocIcon /> Personal Information
+                    <Link to={personalInfoPath} onClick={() => setMenuOpen(false)} className={itemCls}>
+                      <DocIcon /> {personalInfoLabel}
                     </Link>
 
                     <button onClick={handleLogout} className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-gray-500 hover:bg-red-50 hover:text-red-500 border-t border-gray-100 mt-1 cursor-pointer transition-colors">
@@ -468,11 +548,11 @@ const Navbar = ({ openModal }) => {
           ))}
 
           <Link
-            to="/dashboard"
+            to={user ? dashboardPath : '/dashboard'}
             onClick={() => setMobileOpen(false)}
             className="block mt-1 px-3 py-2.5 rounded-xl bg-[#D4AF37] text-[#1B5E20] font-bold text-sm text-center ring-1 ring-[#D4AF37]/60"
           >
-            Book Now
+            {user ? dashboardAction : 'Book Now'}
           </Link>
 <div className="navDrop">
   <span>Guide ▾</span>
@@ -489,8 +569,9 @@ const Navbar = ({ openModal }) => {
               <Link to="/cart" onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">Cart</Link>
               <Link to="/wishlist" onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">Wishlist</Link>
               <Link to="/reminders" onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">Reminders</Link>
-              <Link to="/profile" onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">My Profile</Link>
-              <Link to="/personal-info" onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">Personal Information</Link>
+              <Link to="/notifications" onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">Notifications</Link>
+              <Link to={profilePath} onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">My Profile</Link>
+              <Link to={personalInfoPath} onClick={() => setMobileOpen(false)} className="block px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-50">{personalInfoLabel}</Link>
 
               {roleLinks.length > 0 && (
                 <>

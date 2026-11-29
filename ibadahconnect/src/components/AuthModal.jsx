@@ -26,14 +26,14 @@ const COUNTRIES = [
   { name: "United States", dial: "+1" },
 ];
 
-const NAME_RE = /^[A-Za-z][A-Za-z .]{1,19}$/;
+const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M} .'-]{1,39}$/u;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const STRENGTH_COLORS = ["#ef4444", "#f59e0b", "#eab308", "#22c55e"];
 const STRENGTH_LABELS = ["Weak", "Fair", "Good", "Strong"];
 
 const DEMO_ACCOUNTS = [
-  { role: "Admin", email: "admin@ibadah.com", password: "admin123" }, // tumhare backend ka asli admin
+  { role: "Admin", email: "admin@ibadahconnect.com", password: "Admin@123" },
   { role: "Sponsor", email: "sponsor@demo.com", password: "sponsor123" },
   { role: "Performer", email: "performer@demo.com", password: "performer123" },
 ];
@@ -53,7 +53,7 @@ const EXPERIENCE_OPTIONS = [
 /* ================= HELPERS ================= */
 
 const destinationFor = (user = {}) => {
-  const r = String(user.role || "sponsor").toLowerCase(); // 'Sponsor'/'Admin' capital bhi chalega
+  const r = String(user.role || "sponsor").trim().toLowerCase(); // 'Sponsor'/'Admin' capital bhi chalega
   if (r === "admin") return "/admin";
   if (r === "performer") return user.umrahProof ? "/performer-dashboard" : "/performer-onboarding";
   return "/dashboard";
@@ -82,8 +82,8 @@ const extractAuth = (data = {}) => {
 
 const strengthScore = (pw = "") => {
   let s = 0;
-  if (pw.length >= 6) s++;
-  if (pw.length >= 10 || (/[A-Z]/.test(pw) && /[a-z]/.test(pw))) s++;
+  if (pw.length >= 8) s++;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) s++;
   if (/[0-9]/.test(pw)) s++;
   if (/[^A-Za-z0-9]/.test(pw)) s++;
   return Math.min(s, 3);
@@ -207,6 +207,10 @@ export default function AuthModal(props) {
     return () => clearTimeout(t);
   }, [success, closeAll, navigate]);
 
+  useEffect(() => () => {
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+  }, [photoPreview]);
+
   /* ---------- handlers ---------- */
 
   const handleLogin = async (e) => {
@@ -242,17 +246,20 @@ export default function AuthModal(props) {
     if (!EMAIL_RE.test(rem)) return setRegErr("Please enter a valid email address.");
     const digits = toAsciiDigits(phone).replace(/\D/g, "");
     const fullPhone = `${dialCode}${digits.replace(/^0+/, "")}`;
-    if (digits.length < 9 || digits.length > 13) return setRegErr("Phone number must be 9-13 digits.");
+    const fullPhoneDigits = fullPhone.replace(/\D/g, "");
+    if (fullPhoneDigits.length < 10 || fullPhoneDigits.length > 15) return setRegErr("Phone number must contain 10–15 digits including the country code.");
     if (!otpVerified) return setRegErr("Please verify your phone number with the OTP first.");
     if (!country) return setRegErr("Please select your country.");
-    if (rpw.length < 6) return setRegErr("Password must be at least 6 characters.");
+    if (rpw.length < 8 || rpw.length > 128 || !/[A-Z]/.test(rpw) || !/\d/.test(rpw) || !/[^A-Za-z0-9]/.test(rpw)) {
+      return setRegErr("Use 8–128 characters with an uppercase letter, a number, and a symbol.");
+    }
     if (rpw !== rpw2) return setRegErr("Passwords do not match.");
     if (!agree) return setRegErr("Please accept the Terms & Conditions.");
     if (role === "performer") {
-      if (!idNumber.trim()) return setRegErr("Please enter your CNIC / Passport number.");
+      if (!/^\d{5}-\d{7}-\d$/.test(idNumber.trim())) return setRegErr("Enter CNIC in the format 12345-1234567-1.");
       if (!city.trim()) return setRegErr("Please enter your city.");
       if (!bio || bio.trim().length < 10) return setRegErr("Bio must be at least 10 characters.");
-      if (!idDoc) return setRegErr("Please upload your ID document (CNIC / Passport).");
+      if (!idDoc) return setRegErr("Please upload a CNIC image (JPG, PNG, or WebP).");
       if (!agreeVerify) return setRegErr("Please confirm the verification consent.");
     }
     setBusy(true);
@@ -269,14 +276,18 @@ export default function AuthModal(props) {
         role: role === "performer" ? "Performer" : "Sponsor",
         performerType: role === "performer" ? performerType : undefined,
         referralCode: referral.trim(),
-        idNumber: idNumber.trim(),
+        idNumber: role === "performer" ? idNumber.trim() : undefined,
         languages,
         experience,
         bio: bio.trim(),
-        hasIdDoc: !!idDoc,
-        hasProfilePhoto: !!photo,
+        cnicNumber: role === "performer" ? idNumber.trim() : undefined,
       };
-      const sRes = await API.post('/auth/register', payload);
+      const formData = new FormData();
+      Object.entries(payload).forEach(([key, value]) => {
+        if (value !== undefined && value !== null) formData.append(key, value);
+      });
+      if (role === "performer" && idDoc) formData.append("cnicImage", idDoc);
+      const sRes = await API.post('/auth/register', formData);
       let { user: rawUser, token } = extractAuth(sRes.data);
       if (!token) {
         const res = await API.post('/auth/login', { email: rem.trim(), password: rpw });
@@ -284,10 +295,24 @@ export default function AuthModal(props) {
         rawUser = lAuth.user || rawUser;
         token = lAuth.token;
       }
-      const user = saveAuth(rawUser || { name: payload.name, email: payload.email, role }, token);
+      let user = saveAuth(rawUser || { name: payload.name, email: payload.email, role }, token);
+      let successMessage = `Welcome ${user.firstName}! Your ${role} account has been created. Redirecting...`;
+      if (photo) {
+        try {
+          const photoData = new FormData();
+          photoData.append('file', photo);
+          const upload = await API.post('/upload/profile-pic', photoData);
+          await API.put(`/auth/user/${user.id}`, { profilePic: upload.data.url });
+          user = { ...user, profilePic: upload.data.url };
+          storeAuth(user, token);
+          successMessage = `Welcome ${user.firstName}! Your account and profile photo are ready. Redirecting...`;
+        } catch (uploadError) {
+          successMessage = `Your account was created, but the profile photo could not be saved. You can add it from your profile. ${uploadError.response?.data?.message || ''}`.trim();
+        }
+      }
       setSuccess({
         title: "Account Created!",
-        msg: `Welcome ${user.firstName}! Your ${role} account has been created. Redirecting...`,
+        msg: successMessage,
         user, dest: resolveDest(user), countdown: 5,
       });
     } catch (err) {
@@ -345,7 +370,7 @@ export default function AuthModal(props) {
 
   const sendOtp = () => {
     const digits = toAsciiDigits(phone).replace(/\D/g, "");
-    if (digits.length < 9 || digits.length > 13) return setRegErr("Phone number must be 9-13 digits first.");
+    if (digits.length < 10 || digits.length > 15) return setRegErr("Phone number must be 10–15 digits first.");
     setRegErr("");
     const code = String(Math.floor(100000 + Math.random() * 900000));
     setOtpSent(code);
@@ -362,11 +387,39 @@ export default function AuthModal(props) {
     }
   };
 
+  const onIdDoc = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setRegErr('CNIC image must be a JPG, PNG, or WebP file.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setRegErr('CNIC image must be 5 MB or smaller.');
+      e.target.value = '';
+      return;
+    }
+    setRegErr('');
+    setIdDoc(file);
+  };
+
   const onPhoto = (e) => {
     const f = e.target.files?.[0];
     if (!f) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type)) {
+      setRegErr('Profile photo must be a JPG, PNG, or WebP image.');
+      e.target.value = '';
+      return;
+    }
+    if (f.size > 8 * 1024 * 1024) {
+      setRegErr('Profile photo must be 8 MB or smaller.');
+      e.target.value = '';
+      return;
+    }
     setPhoto(f);
     setPhotoPreview(URL.createObjectURL(f));
+    setRegErr('');
   };
 
   /* ---------- shared JSX bits ---------- */
@@ -668,7 +721,7 @@ export default function AuthModal(props) {
                     <div>
                       <label className="text-xs font-semibold text-gray-600">Password</label>
                       <div className="relative mt-1">
-                        <input type={showRpw ? "text" : "password"} value={rpw} onChange={(e) => setRpw(e.target.value)} placeholder="Min 6 characters" className={inputCls + " pr-10"} />
+                        <input type={showRpw ? "text" : "password"} value={rpw} onChange={(e) => setRpw(e.target.value)} autoComplete="new-password" placeholder="8+ chars, uppercase, number & symbol" className={inputCls + " pr-10"} />
                         <button type="button" onClick={() => setShowRpw(!showRpw)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400">
                           {showRpw ? <FaEyeSlash /> : <FaEye />}
                         </button>
@@ -706,11 +759,11 @@ export default function AuthModal(props) {
                           <option value="Self/Family">Self / Family (perform yourself or family member)</option>
                         </select>
                       </div>
-                      <p className="text-[11px] text-amber-700 -mt-1">These details build trust with sponsors. Documents are stored locally for this demo.</p>
+                      <p className="text-[11px] text-amber-700 -mt-1">Your CNIC image is stored privately for Admin verification and is not publicly accessible.</p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="text-xs font-semibold text-gray-600">CNIC / Passport Number</label>
-                          <input value={idNumber} onChange={(e) => setIdNumber(e.target.value)} placeholder="e.g. 42101-1234567-1" className={inputCls + " mt-1 bg-white"} />
+                          <label className="text-xs font-semibold text-gray-600">CNIC Number</label>
+                          <input value={idNumber} onChange={(e) => setIdNumber(e.target.value)} placeholder="e.g. 42101-1234567-1" maxLength={15} className={inputCls + " mt-1 bg-white"} />
                         </div>
                         <div>
                           <label className="text-xs font-semibold text-gray-600">City</label>
@@ -731,12 +784,12 @@ export default function AuthModal(props) {
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <label className="border border-dashed border-amber-300 bg-white rounded-lg p-3 flex items-center gap-2 cursor-pointer text-xs text-gray-600">
-                          <input type="file" accept=".pdf,.jpg,.jpeg,.png" className="hidden" onChange={(e) => setIdDoc(e.target.files?.[0] || null)} />
+                          <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={onIdDoc} />
                           <FaShieldAlt className="text-amber-500 shrink-0" />
-                          <span className="truncate">{idDoc ? idDoc.name : "Upload ID Document (CNIC / Passport)"}</span>
+                          <span className="truncate">{idDoc ? idDoc.name : "Upload CNIC Image (JPG/PNG/WebP, max 5 MB)"}</span>
                         </label>
                         <label className="border border-dashed border-amber-300 bg-white rounded-lg p-3 flex items-center gap-2 cursor-pointer text-xs text-gray-600">
-                          <input type="file" accept="image/*" className="hidden" onChange={onPhoto} />
+                          <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={onPhoto} />
                           <FaShieldAlt className="text-amber-500 shrink-0" />
                           <span className="truncate">{photo ? photo.name : "Upload Profile Photo"}</span>
                         </label>

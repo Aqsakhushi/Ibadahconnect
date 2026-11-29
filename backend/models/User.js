@@ -31,9 +31,22 @@ const UserSchema = new mongoose.Schema({
     enum: ["Sponsor", "Performer", "Admin"],
     required: true
   },
+  isActive: {
+    type: Boolean,
+    default: true
+  },
   isVerified: {
     type: Boolean,
     default: false
+  },
+  performerStatus: {
+    type: String,
+    enum: ['Pending', 'Approved', 'Rejected', 'Suspended'],
+    default: undefined
+  },
+  performerRejectionReason: {
+    type: String,
+    default: ''
   },
   // ================= EMAIL VERIFICATION (nodemailer flow) =================
   // NOTE: isVerified (upar wala) PERFORMER verification ke liye hai (Admin approve karta hai)
@@ -53,6 +66,10 @@ const UserSchema = new mongoose.Schema({
   profilePic: {
     type: String,
     default: ''
+  },
+  availability: {
+    type: Boolean,
+    default: true
   },
   // PERFORMER TYPES: "Ibadah Team" (official team) | "Self/Family" (khud/family member)
   performerType: {
@@ -115,6 +132,10 @@ const UserSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  cnicImage: {
+    type: String,
+    default: ''
+  },
   // ================= CNIC VERIFICATION (Feature #2 — Upload + Admin Verify) =================
   // Flow: Performer CNIC number + front/back photos upload karta hai
   // Status flow: Unverified -> Pending -> Verified | Rejected
@@ -134,7 +155,7 @@ const UserSchema = new mongoose.Schema({
   cnicStatus: {
     type: String,
     enum: ['Unverified', 'Pending', 'Verified', 'Rejected'],
-    default: 'Unverified'
+    default: undefined
   },
   cnicRejectionReason: {
     type: String,
